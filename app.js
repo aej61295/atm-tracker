@@ -2,6 +2,7 @@
 // Every change is saved on this phone first, so it works with no signal. When syncing is set up and the family
 // account is signed in, changes are copied to Supabase and to the other phone. Money is kept in whole cents.
 "use strict";
+const APP_VERSION = "13";
 const KEY = "atm-tracker-v2", OLD_KEY = "atm-tracker-v1";
 const $ = s => document.querySelector(s);
 const main = $("#main");
@@ -800,7 +801,8 @@ function backupPage() {
     <p class="note">Replaces everything with what is in the backup file${Sync.user ? ", on both phones" : ""}.</p>
     <label class="btn ghost" for="rf">Choose backup file…</label>
     <input id="rf" type="file" accept=".json,application/json" hidden>
-    <p class="note">Tip: always open the tracker from its home screen icon. It works with no signal.</p>`;
+    <p class="note">Tip: always open the tracker from its home screen icon. It works with no signal.</p>
+    <p class="note">App version ${APP_VERSION}</p>`;
 
   const f = $("#fsign");
   if (f) {
@@ -860,4 +862,17 @@ let lastHash = location.hash;
 window.addEventListener("hashchange", () => { render(); if (location.hash !== lastHash) { scrollTo(0, 0); lastHash = location.hash; } });
 render();
 
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+// Updates: check for a new version whenever the app is opened or brought back, and reload once it's installed.
+if ("serviceWorker" in navigator) {
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).then(reg => {
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") reg.update().catch(() => {}); });
+  }).catch(() => {});
+  let reloaded = false;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (!hadController || reloaded) return;
+    reloaded = true;
+    const go = () => location.reload();
+    if (typing()) document.addEventListener("focusout", go, { once: true }); else go();
+  });
+}
