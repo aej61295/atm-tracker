@@ -122,3 +122,7 @@ table.t tfoot td{font-weight:700;border-top:2px solid var(--ink)}
   .board{-webkit-print-color-adjust:exact;print-color-adjust:exact}
   .days details{display:block}
 }
+.people{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.people button{min-height:50px;border:2px solid var(--line);border-radius:12px;background:var(--bg);color:var(--ink);font:700 19px "Barlow Condensed",sans-serif;cursor:pointer}
+.people button[aria-pressed=true]{background:var(--sign);border-color:var(--sign);color:var(--yel)}
+.entries .by{display:block;font:600 14px Barlow,sans-serif;color:var(--mute)}

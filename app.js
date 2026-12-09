@@ -240,18 +240,21 @@ function dayByDay(L) {
   if (!days.size) return `<h3>Day by day</h3><p class="note">No cash added yet in ${monthName(ym)}.</p>`;
   return `<h3>Day by day</h3><ul class="days">${[...days.entries()].sort((a, b) => b[0] - a[0]).map(([day, d]) => `<li><details>
     <summary><span class="d">${mon} ${day}</span><span class="a in">${d.add ? "+" + money(d.add) : ""}</span>${d.out ? `<span class="a out">−${money(d.out)}</span>` : ""}</summary>
-    <ul>${d.list.sort(byDay).map(e => `<li><span>${esc(names.get(e.loc))}</span><span class="${e.type}">${e.type === "in" ? "+" : "−"}${money(e.cents)}</span></li>`).join("")}</ul>
+    <ul>${d.list.sort(byDay).map(e => `<li><span>${esc(names.get(e.loc))}${byTxt(e)}</span><span class="${e.type}">${e.type === "in" ? "+" : "−"}${money(e.cents)}</span></li>`).join("")}</ul>
   </details></li>`).join("")}</ul>`;
 }
 
 let entryType = "in";
+const PEOPLE = ["Anu", "Shaju", "Emmanuel"];
+let doneBy = localStorage.getItem("atm-by") || "";
+const byTxt = e => e.by ? " · " + esc(e.by) : "";
 function locPage(id) {
   const l = locs().find(x => x.id === id);
   if (!l) { location.hash = "#atm"; return; }
   const s = sums(ym, id), mon = MONTHS[ym.slice(5) - 1];
   const list = atmEntries(ym, id).map(e =>
     `<li><span class="d">${mon.slice(0, 3)} ${e.day}</span>
-      <span class="a ${e.type}">${e.type === "in" ? "+" : "−"}${money(e.cents)}</span>
+      <span class="a ${e.type}">${e.type === "in" ? "+" : "−"}${money(e.cents)}${e.by ? `<span class="by">${esc(e.by)}</span>` : ""}</span>
       <button type="button" data-del="${esc(e.id)}" aria-label="Delete ${money(e.cents)} on day ${e.day}">Delete</button></li>`).join("");
   main.innerHTML = `<a class="back" href="#atm">‹ All ATM locations</a>
     <span class="tag atm">ATM</span><h2>${esc(l.name)}</h2>
@@ -271,6 +274,8 @@ function locPage(id) {
         <button type="button" class="i" data-type="in" aria-pressed="${entryType === "in"}">Cash added</button>
         <button type="button" class="o" data-type="out" aria-pressed="${entryType === "out"}">Withdrawal from bank</button>
       </div>
+      <label>Done by</label>
+      <div class="people" role="group" aria-label="Done by">${PEOPLE.map(n => `<button type="button" data-by="${n}" aria-pressed="${doneBy === n}">${n}</button>`).join("")}</div>
       <div class="two">
         <div><label for="amt">Amount</label><div class="money"><input id="amt" inputmode="decimal" autocomplete="off" placeholder="0.00" required></div></div>
         <div><label for="day">Day of month</label><input id="day" type="number" inputmode="numeric" min="1" max="${daysIn(ym)}" value="${todayIn(ym)}" required></div>
@@ -292,6 +297,10 @@ function locPage(id) {
     put("s|" + ym + "|" + id, { k: "start", ym, loc: id, cents: c });
     document.activeElement.blur(); render(); toast(c === null ? "1st balance cleared" : "1st balance saved: " + money(c));
   };
+  main.querySelectorAll("[data-by]").forEach(b => b.onclick = () => {
+    doneBy = b.dataset.by; localStorage.setItem("atm-by", doneBy);
+    main.querySelectorAll("[data-by]").forEach(x => x.setAttribute("aria-pressed", x === b));
+  });
   main.querySelectorAll("[data-type]").forEach(b => b.onclick = () => {
     entryType = b.dataset.type;
     main.querySelectorAll("[data-type]").forEach(x => x.setAttribute("aria-pressed", x === b));
@@ -301,8 +310,9 @@ function locPage(id) {
     const c = toCents($("#amt").value), day = parseInt($("#day").value, 10);
     if (!c || c <= 0) { toast("Type an amount, like 2000"); return; }
     if (!(day >= 1 && day <= daysIn(ym))) { toast("Pick a day from 1 to " + daysIn(ym)); return; }
+    if (!doneBy) { toast("Tap who did it: " + PEOPLE.join(", ")); return; }
     const eid = uid(), type = entryType;
-    put(eid, { k: "atm", ym, loc: id, type, cents: c, day, at: Date.now() });
+    put(eid, { k: "atm", ym, loc: id, type, cents: c, day, by: doneBy, at: Date.now() });
     document.activeElement.blur(); render();
     toast((type === "in" ? "Added " : "Withdrawal from bank ") + money(c) + " saved", () => remove(eid));
   };
@@ -429,7 +439,7 @@ const iso = d => d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.get
 const parseIso = v => { const [y, m, d] = v.split("-").map(Number); return new Date(y, m - 1, d); };
 const nice = v => parseIso(v).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
 const niceDay = v => parseIso(v).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
-const rep = { preset: "month", from: "", to: "", loc: "all" };
+const rep = { preset: "month", from: "", to: "", loc: "all", by: "all" };
 function setPreset(p, base) {
   const d = base || new Date();
   rep.preset = p;
@@ -448,7 +458,7 @@ function shiftRange(dir) {
 function reportData() {
   const L = locs().filter(l => rep.loc === "all" || l.id === rep.loc), names = new Map(L.map(l => [l.id, l.name]));
   const dateOf = (k, day) => k + "-" + pad(day);
-  const entries = live("atm").filter(e => names.has(e.loc)).map(e => Object.assign({ date: dateOf(e.ym, e.day) }, e))
+  const entries = live("atm").filter(e => names.has(e.loc) && (rep.by === "all" || e.by === rep.by)).map(e => Object.assign({ date: dateOf(e.ym, e.day) }, e))
     .filter(e => e.date >= rep.from && e.date <= rep.to).sort((a, b) => a.date.localeCompare(b.date) || (a.at || 0) - (b.at || 0));
   // balance on the 1st for each month whose 1st falls inside the range
   const firsts = [];
@@ -485,6 +495,8 @@ function reportsPage() {
         <div><label for="rf2">To</label><input type="date" id="rf2" value="${rep.to}"></div>
         <button type="button" id="rnext" aria-label="Later">›</button>
       </div>
+      <label for="rby">Done by</label>
+      <select id="rby"><option value="all">Everyone</option>${PEOPLE.map(n => `<option${rep.by === n ? " selected" : ""}>${n}</option>`).join("")}</select>
       <label for="rloc">Location</label>
       <select id="rloc"><option value="all">All locations together</option>${L.map(l => `<option value="${esc(l.id)}"${l.id === rep.loc ? " selected" : ""}>${esc(l.name)}</option>`).join("")}</select>
     </div>
@@ -497,7 +509,7 @@ function reportsPage() {
 
     <h3>Day by day</h3>
     ${R.days.size ? `<table class="t"><thead><tr><th>Day</th><th>Cash added</th><th>Withdrawal from bank</th></tr></thead><tbody>
-      ${[...R.days.entries()].map(([d, x]) => `<tr><td>${niceDay(d)}${one ? "" : `<br><span class="note">${x.list.map(e => esc(R.names.get(e.loc))).filter((v, i, a) => a.indexOf(v) === i).join(", ")}</span>`}</td><td class="in">${x.add ? money(x.add) : ""}</td><td class="out">${x.out ? money(x.out) : ""}</td></tr>`).join("")}
+      ${[...R.days.entries()].map(([d, x]) => `<tr><td>${niceDay(d)}<br><span class="note">${x.list.map(e => (one ? "" : esc(R.names.get(e.loc))) + (one ? esc(e.by || "") : byTxt(e))).filter((v, i, a) => v && a.indexOf(v) === i).join(", ")}</span></td><td class="in">${x.add ? money(x.add) : ""}</td><td class="out">${x.out ? money(x.out) : ""}</td></tr>`).join("")}
       </tbody><tfoot><tr><td>Total</td><td>${money(R.add)}</td><td>${money(R.out)}</td></tr></tfoot></table>`
       : `<p class="note">Nothing was added or withdrawn in these dates.</p>`}
 
@@ -525,12 +537,13 @@ function reportsPage() {
   $("#rprev").onclick = () => { shiftRange(-1); render(); };
   $("#rnext").onclick = () => { shiftRange(1); render(); };
   $("#rloc").onchange = ev => { rep.loc = ev.target.value; render(); };
+  $("#rby").onchange = ev => { rep.by = ev.target.value; render(); };
   $("#rprint").onclick = () => window.print();
   $("#rcsv").onclick = () => {
-    const rows = [["ATM report", who, when], []];
+    const rows = [["ATM report", who + (rep.by === "all" ? "" : ", done by " + rep.by), when], []];
     for (const f of R.firsts) rows.push(["Balance on " + MONTHS[f.k.slice(5) - 1] + " 1st", "", plain(f.total)]);
-    rows.push(["Cash added", "", plain(R.add)], ["Withdrawal from bank", "", plain(R.out)], [], ["Date", "Location", "Type", "Amount"]);
-    for (const e of R.entries) rows.push([mdy(e.ym, e.day), R.names.get(e.loc), e.type === "in" ? "Cash added" : "Withdrawal from bank", plain(e.cents)]);
+    rows.push(["Cash added", "", plain(R.add)], ["Withdrawal from bank", "", plain(R.out)], [], ["Date", "Location", "Type", "Amount", "Done by"]);
+    for (const e of R.entries) rows.push([mdy(e.ym, e.day), R.names.get(e.loc), e.type === "in" ? "Cash added" : "Withdrawal from bank", plain(e.cents), e.by || ""]);
     if (!one) { rows.push([], ["Location", "Cash added", "Withdrawal from bank"]); for (const l of R.L) { const x = R.per.get(l.id); rows.push([l.name, plain(x.add), plain(x.out)]); } }
     giveFile(`atm-report-${rep.from}_to_${rep.to}.csv`, csv(rows), "text/csv");
   };
@@ -549,8 +562,8 @@ function monthCsv(k) {
     rows.push([l.name, s.start === null ? "" : plain(s.start), plain(s.add), plain(s.out)]);
     T[0] += s.start || 0; T[1] += s.add; T[2] += s.out;
   }
-  rows.push(["ALL LOCATIONS", ...T.map(plain)], [], ["Date", "Location", "Type", "Amount"]);
-  for (const l of locs()) for (const e of atmEntries(k, l.id)) rows.push([mdy(k, e.day), l.name, e.type === "in" ? "Cash added" : "Withdrawal from bank", plain(e.cents)]);
+  rows.push(["ALL LOCATIONS", ...T.map(plain)], [], ["Date", "Location", "Type", "Amount", "Done by"]);
+  for (const l of locs()) for (const e of atmEntries(k, l.id)) rows.push([mdy(k, e.day), l.name, e.type === "in" ? "Cash added" : "Withdrawal from bank", plain(e.cents), e.by || ""]);
   return csv(rows);
 }
 function rentCsv(k) {
@@ -561,14 +574,14 @@ function rentCsv(k) {
   return csv(rows);
 }
 function allCsv() {
-  const rows = [["Month", "Date", "Name", "Type", "Amount"]];
+  const rows = [["Month", "Date", "Name", "Type", "Amount", "Done by"]];
   const L = new Map(locs().map(l => [l.id, l.name])), P = new Map(props().map(p => [p.id, p.name]));
   const all = [];
   for (const it of live("start")) if (L.has(it.loc) && it.cents !== null) all.push([it.ym, 1, 0, L.get(it.loc), "ATM balance on 1st", it.cents]);
-  for (const e of live("atm")) if (L.has(e.loc)) all.push([e.ym, e.day, e.at || 0, L.get(e.loc), e.type === "in" ? "ATM cash added" : "ATM withdrawal from bank", e.cents]);
+  for (const e of live("atm")) if (L.has(e.loc)) all.push([e.ym, e.day, e.at || 0, L.get(e.loc), e.type === "in" ? "ATM cash added" : "ATM withdrawal from bank", e.cents, e.by || ""]);
   for (const e of live("pay")) if (P.has(e.prop)) all.push([e.ym, e.day, e.at || 0, P.get(e.prop), "Rent payment", e.cents]);
   all.sort((a, b) => a[0].localeCompare(b[0]) || a[1] - b[1] || a[2] - b[2]);
-  for (const [k, d, , n, t, c] of all) rows.push([monthName(k), mdy(k, d), n, t, plain(c)]);
+  for (const [k, d, , n, t, c, by] of all) rows.push([monthName(k), mdy(k, d), n, t, plain(c), by || ""]);
   return csv(rows);
 }
 // Share sheet on phones (save to Files, email it to yourself); plain download elsewhere.
