@@ -66,6 +66,8 @@ const byOrd = (a, b) => (a.ord || 0) - (b.ord || 0) || a.name.localeCompare(b.na
 const locs = () => live("loc").sort(byOrd);
 const props = () => live("prop").sort(byOrd);
 const nextOrd = list => list.reduce((m, x) => Math.max(m, x.ord || 0), 0) + 1;
+function commOf(ym, loc) { const it = db.items["c|" + ym + "|" + loc]; return it && !it.del && it.cents !== null ? it.cents : null; }
+function commChk(ym, loc) { const it = db.items["c|" + ym + "|" + loc]; return it && !it.del && it.chk ? it.chk : ""; }
 function startOf(ym, loc) { const it = db.items["s|" + ym + "|" + loc]; return it && !it.del && it.cents !== null ? it.cents : null; }
 const byDay = (a, b) => a.day - b.day || (a.at || 0) - (b.at || 0);
 const atmEntries = (ym, loc) => live("atm").filter(e => e.ym === ym && e.loc === loc).sort(byDay);
@@ -80,7 +82,7 @@ function sums(k, loc) {
   let add = 0, out = 0;
   for (const e of atmEntries(k, loc)) e.type === "in" ? (add += e.cents) : (out += e.cents);
   const start = startOf(k, loc);
-  return { start, add, out };
+  return { start, add, out, comm: commOf(k, loc) };
 }
 
 // ---------- toast with undo ----------
@@ -199,11 +201,11 @@ function banner() {
 
 function atmHome() {
   const L = locs();
-  let T = { start: 0, add: 0, out: 0 }, missing = 0;
+  let T = { start: 0, add: 0, out: 0, comm: 0 }, missing = 0;
   const items = L.map(l => {
     const s = sums(ym, l.id);
     if (s.start === null) missing++;
-    T.start += s.start || 0; T.add += s.add; T.out += s.out;
+    T.start += s.start || 0; T.add += s.add; T.out += s.out; T.comm += s.comm || 0;
     return `<li><a class="loc" href="#atm/${esc(l.id)}">
       <span class="n"><span>${esc(l.name)}</span><span class="in">${s.add ? "+" + money(s.add) : ""}</span></span>
       <span class="s">${s.start === null ? `<span class="miss">1st balance not entered</span>` : `<span>1st: ${money(s.start)}</span>`}
@@ -214,6 +216,7 @@ function atmHome() {
       <div class="wide"><div class="k">Balance on the 1st, all locations</div><div class="v">${money(T.start)}</div></div>
       <div><div class="k">Cash added this month</div><div class="v y">${money(T.add)}</div></div>
       <div><div class="k">Withdrawal from bank</div><div class="v">${money(T.out)}</div></div>
+      <div class="wide"><div class="k">Store commission this month</div><div class="v">${money(T.comm)}</div></div>
     </div>
     <p class="note">${missing ? `${missing} of ${L.length} locations still need the 1st-of-month balance.` : `Every 1st-of-month balance is in.`} Tap a location to enter its balance or add cash.</p>
     ${dayByDay(L)}
@@ -262,11 +265,19 @@ function locPage(id) {
       <div class="wide"><div class="k">Balance on the 1st</div><div class="v">${s.start === null ? "—" : money(s.start)}</div></div>
       <div><div class="k">Cash added</div><div class="v y">${money(s.add)}</div></div>
       <div><div class="k">Withdrawal from bank</div><div class="v">${money(s.out)}</div></div>
+      <div class="wide"><div class="k">Store commission${commChk(ym, id) ? " · check #" + esc(commChk(ym, id)) : ""}</div><div class="v">${s.comm === null ? "—" : money(s.comm)}</div></div>
     </div>
 
     <h3>Balance on ${mon} 1st</h3>
     <form id="fstart"><div class="money"><input id="start" inputmode="decimal" autocomplete="off" placeholder="0.00" aria-label="Balance on the 1st" value="${s.start === null ? "" : (s.start / 100).toFixed(2)}"></div>
     <button class="btn navy" type="submit">Save 1st-of-month balance</button></form>
+
+    <h3>Store commission for ${mon}</h3>
+    <p class="note">What she paid this store in ${mon} for keeping the ATM there.</p>
+    <form id="fcomm"><div class="two">
+      <div><label for="comm">Amount</label><div class="money"><input id="comm" inputmode="decimal" autocomplete="off" placeholder="0.00" value="${s.comm === null ? "" : (s.comm / 100).toFixed(2)}"></div></div>
+      <div><label for="chk">Check #</label><input id="chk" inputmode="numeric" autocomplete="off" placeholder="optional" value="${esc(commChk(ym, id))}"></div></div>
+    <button class="btn ghost" type="submit">Save commission</button></form>
 
     <h3>Add cash or a withdrawal from bank</h3>
     <form id="fentry">
@@ -296,6 +307,13 @@ function locPage(id) {
     if (v !== "" && (c === null || c < 0)) { toast("Type a number, like 5000"); return; }
     put("s|" + ym + "|" + id, { k: "start", ym, loc: id, cents: c });
     document.activeElement.blur(); render(); toast(c === null ? "1st balance cleared" : "1st balance saved: " + money(c));
+  };
+  $("#fcomm").onsubmit = ev => {
+    ev.preventDefault();
+    const v = $("#comm").value.trim(), c = v === "" ? null : toCents(v);
+    if (v !== "" && (c === null || c < 0)) { toast("Type a number, like 150"); return; }
+    put("c|" + ym + "|" + id, { k: "comm", ym, loc: id, cents: c, chk: $("#chk").value.trim() });
+    document.activeElement.blur(); render(); toast(c === null ? "Commission cleared" : "Commission saved: " + money(c));
   };
   main.querySelectorAll("[data-by]").forEach(b => b.onclick = () => {
     doneBy = b.dataset.by; localStorage.setItem("atm-by", doneBy);
@@ -466,7 +484,7 @@ const iso = d => d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.get
 const parseIso = v => { const [y, m, d] = v.split("-").map(Number); return new Date(y, m - 1, d); };
 const nice = v => parseIso(v).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
 const niceDay = v => parseIso(v).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
-const rep = { kind: "atm", preset: "month", from: "", to: "", loc: "all", by: "all", prop: "all", ptype: "all" };
+const rep = { view: "summary", kind: "atm", preset: "month", from: "", to: "", loc: "all", by: "all", prop: "all", ptype: "all" };
 function setPreset(p, base) {
   const d = base || new Date();
   rep.preset = p;
@@ -492,11 +510,12 @@ function reportData() {
   for (let d = parseIso(rep.from); iso(d) <= rep.to; d = new Date(d.getFullYear(), d.getMonth() + 1, 1)) {
     if (d.getDate() !== 1) continue;
     const k = d.getFullYear() + "-" + pad(d.getMonth() + 1);
-    let total = 0, have = 0;
-    for (const l of L) { const v = startOf(k, l.id); if (v !== null) { total += v; have++; } }
-    firsts.push({ k, total, have });
+    let total = 0, have = 0, comm = 0;
+    for (const l of L) { const v = startOf(k, l.id); if (v !== null) { total += v; have++; } comm += commOf(k, l.id) || 0; }
+    firsts.push({ k, total, have, comm });
   }
-  const days = new Map(), per = new Map(L.map(l => [l.id, { add: 0, out: 0 }]));
+  const days = new Map(), per = new Map(L.map(l => [l.id, { add: 0, out: 0, comm: firsts.reduce((a, f) => a + (commOf(f.k, l.id) || 0), 0) }]));
+  const comm = firsts.reduce((a, f) => a + f.comm, 0);
   let add = 0, out = 0;
   for (const e of entries) {
     const d = days.get(e.date) || { add: 0, out: 0, list: [] };
@@ -504,7 +523,7 @@ function reportData() {
     else { d.out += e.cents; out += e.cents; per.get(e.loc).out += e.cents; }
     d.list.push(e); days.set(e.date, d);
   }
-  return { L, names, entries, firsts, days, per, add, out };
+  return { L, names, entries, firsts, days, per, add, out, comm };
 }
 function rentReportData() {
   const P = props().filter(p => rep.prop === "all" || p.id === rep.prop), names = new Map(P.map(p => [p.id, p.name]));
@@ -526,12 +545,18 @@ function reportsPage() {
   const isRent = rep.kind === "rent";
   const when = rep.from === rep.to ? nice(rep.from) : nice(rep.from) + " – " + nice(rep.to);
   const printed = new Date().toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
+  const tableMode = !isRent && rep.view === "table";
+  if (tableMode && rep.preset !== "month") setPreset("month", parseIso(rep.from));
   const controls = `<div class="noprint">
       <div class="kind" role="group" aria-label="Report type">
         <button type="button" data-k="atm" class="atm" aria-pressed="${!isRent}">ATM report</button>
         <button type="button" data-k="rent" class="rent" aria-pressed="${isRent}">Payments report</button>
       </div>
-      <div class="presets" role="group" aria-label="Report period">
+      ${!isRent ? `<div class="view" role="group" aria-label="Report layout">
+        <button type="button" data-v="summary" aria-pressed="${rep.view !== "table"}">Summary</button>
+        <button type="button" data-v="table" aria-pressed="${rep.view === "table"}">Monthly table</button>
+      </div>` : ""}
+      ${tableMode ? `<div class="mpick"><button type="button" id="rprev" aria-label="Previous month">‹</button><span>${monthName(rep.from.slice(0, 7))}</span><button type="button" id="rnext" aria-label="Next month">›</button></div>` : `<div class="presets" role="group" aria-label="Report period">
         ${[["day", "Day"], ["week", "Week"], ["month", "Month"], ["custom", "Pick dates"]].map(([k, t]) => `<button type="button" data-p="${k}" aria-pressed="${rep.preset === k}">${t}</button>`).join("")}
       </div>
       <div class="range">
@@ -539,7 +564,7 @@ function reportsPage() {
         <div><label for="rf1">From</label><input type="date" id="rf1" value="${rep.from}"></div>
         <div><label for="rf2">To</label><input type="date" id="rf2" value="${rep.to}"></div>
         <button type="button" id="rnext" aria-label="Later">›</button>
-      </div>
+      </div>`}
       ${isRent ? `<label for="rprop">Property</label>
       <select id="rprop"><option value="all">All properties together</option>${props().map(p => `<option value="${esc(p.id)}"${p.id === rep.prop ? " selected" : ""}>${esc(p.name)}</option>`).join("")}</select>
       <label for="rpt">Payment type</label>
@@ -557,7 +582,43 @@ function reportsPage() {
     </div>`;
   let body, makeCsv, file;
 
-  if (!isRent) {
+  if (tableMode) {
+    // Her paper layout: locations across, days 1–31 down, beginning balance on top, commission (check # and amount) at the bottom
+    const k = rep.from.slice(0, 7), n = daysIn(k), mon = monthName(k);
+    const L = locs().filter(l => rep.loc === "all" || l.id === rep.loc);
+    const cell = new Map();
+    for (const e of live("atm")) {
+      if (e.ym !== k || (rep.by !== "all" && e.by !== rep.by)) continue;
+      const c = cell.get(e.loc + "|" + e.day) || { add: 0, out: 0 };
+      e.type === "in" ? (c.add += e.cents) : (c.out += e.cents);
+      cell.set(e.loc + "|" + e.day, c);
+    }
+    const tot = id => { let add = 0, out = 0; for (let d = 1; d <= n; d++) { const c = cell.get(id + "|" + d); if (c) { add += c.add; out += c.out; } } return { add, out }; };
+    const amt = c => { const v = c / 100; return v.toLocaleString("en-US", { minimumFractionDigits: v % 1 ? 2 : 0, maximumFractionDigits: 2 }); };
+    const cellHtml = c => !c ? "" : (c.add ? `<span class="in">${amt(c.add)}</span>` : "") + (c.out ? `<span class="out">wd ${amt(c.out)}</span>` : "");
+    const comm = l => { const v = commOf(k, l.id), chk = commChk(k, l.id); return v === null ? "" : (chk ? `<span class="chk">#${esc(chk)}</span>` : "") + amt(v); };
+    const T = L.map(l => tot(l.id));
+    body = `<div class="ptitle"><span class="tag atm">ATM monthly table</span><h2>Month: ${esc(mon)}</h2>${rep.by === "all" ? "" : `<p class="rtitle">Done by ${esc(rep.by)}</p>`}<p class="note printonly">Printed ${esc(printed)}</p></div>
+    <p class="note noprint">Scroll sideways to see every location. Cash added is in green, withdrawal from bank ("wd") in red.</p>
+    <div class="xwrap"><table class="xt">
+      <thead><tr><th>Locations</th>${L.map(l => `<th>${esc(l.name)}</th>`).join("")}</tr></thead>
+      <tbody>
+        <tr class="bb"><th>Beginning balance</th>${L.map(l => { const v = startOf(k, l.id); return `<td>${v === null ? "" : amt(v)}</td>`; }).join("")}</tr>
+        <tr class="sec"><th>Cash added / wd</th>${L.map(() => "<td></td>").join("")}</tr>
+        ${Array.from({ length: n }, (_, i) => i + 1).map(d => `<tr><th class="day">${d}</th>${L.map(l => `<td>${cellHtml(cell.get(l.id + "|" + d))}</td>`).join("")}</tr>`).join("")}
+        <tr class="tot"><th>Total added</th>${T.map(t => `<td class="in">${t.add ? amt(t.add) : ""}</td>`).join("")}</tr>
+        <tr class="tot"><th>Total wd</th>${T.map(t => `<td class="out">${t.out ? amt(t.out) : ""}</td>`).join("")}</tr>
+        <tr class="comm"><th>Commission paid<br><small>Chk # &amp; amt</small></th>${L.map(l => `<td>${comm(l)}</td>`).join("")}</tr>
+      </tbody></table></div>`;
+    file = `atm-table-${k}.csv`;
+    makeCsv = () => {
+      const rows = [["Month: " + mon], ["Locations", ...L.map(l => l.name)], ["Beginning balance", ...L.map(l => { const v = startOf(k, l.id); return v === null ? "" : plain(v); })], ["Cash added / wd"]];
+      for (let d = 1; d <= n; d++) rows.push([String(d), ...L.map(l => { const c = cell.get(l.id + "|" + d); return !c ? "" : [c.add ? plain(c.add) : "", c.out ? "wd " + plain(c.out) : ""].filter(Boolean).join(" / "); })]);
+      rows.push(["Total added", ...T.map(t => plain(t.add))], ["Total wd", ...T.map(t => plain(t.out))]);
+      rows.push(["Commission check #", ...L.map(l => commChk(k, l.id))], ["Commission amount", ...L.map(l => { const v = commOf(k, l.id); return v === null ? "" : plain(v); })]);
+      return csv(rows);
+    };
+  } else if (!isRent) {
     const R = reportData(), one = rep.loc !== "all";
     const who = (one ? (R.L[0] || {}).name || "" : "All ATM locations") + (rep.by === "all" ? "" : " · done by " + rep.by);
     const firstsHtml = R.firsts.map(f => `<div class="wide"><div class="k">Balance on ${MONTHS[f.k.slice(5) - 1]} 1st${one ? "" : ` (${f.have} of ${R.L.length} entered)`}</div><div class="v">${money(f.total)}</div></div>`).join("");
@@ -566,6 +627,7 @@ function reportsPage() {
       ${firstsHtml}
       <div><div class="k">Cash added</div><div class="v y">${money(R.add)}</div></div>
       <div><div class="k">Withdrawal from bank</div><div class="v">${money(R.out)}</div></div>
+      ${R.firsts.length ? `<div class="wide"><div class="k">Store commission (${R.firsts.map(f => MONTHS[f.k.slice(5) - 1]).join(", ")})</div><div class="v">${money(R.comm)}</div></div>` : ""}
     </div>
     <h3>Day by day</h3>
     ${R.days.size ? `<table class="t"><thead><tr><th>Day</th><th>Cash added</th><th>Withdrawal from bank</th></tr></thead><tbody>
@@ -573,16 +635,18 @@ function reportsPage() {
       </tbody><tfoot><tr><td>Total</td><td>${money(R.add)}</td><td>${money(R.out)}</td></tr></tfoot></table>`
       : `<p class="note">Nothing was added or withdrawn in these dates.</p>`}
     ${one ? "" : `<h3>By location</h3>
-    <table class="t"><thead><tr><th>Location</th><th>Cash added</th><th>Withdrawal from bank</th></tr></thead><tbody>
-      ${R.L.map(l => { const x = R.per.get(l.id); return `<tr><td>${esc(l.name)}</td><td>${x.add ? money(x.add) : "—"}</td><td>${x.out ? money(x.out) : "—"}</td></tr>`; }).join("")}
-    </tbody><tfoot><tr><td>Total</td><td>${money(R.add)}</td><td>${money(R.out)}</td></tr></tfoot></table>`}`;
+    <table class="t"><thead><tr><th>Location</th><th>Cash added</th><th>Withdrawal from bank</th>${R.firsts.length ? "<th>Commission</th>" : ""}</tr></thead><tbody>
+      ${R.L.map(l => { const x = R.per.get(l.id); return `<tr><td>${esc(l.name)}</td><td>${x.add ? money(x.add) : "—"}</td><td>${x.out ? money(x.out) : "—"}</td>${R.firsts.length ? `<td>${x.comm ? money(x.comm) : "—"}</td>` : ""}</tr>`; }).join("")}
+    </tbody><tfoot><tr><td>Total</td><td>${money(R.add)}</td><td>${money(R.out)}</td>${R.firsts.length ? `<td>${money(R.comm)}</td>` : ""}</tr></tfoot></table>`}`;
     file = `atm-report-${rep.from}_to_${rep.to}.csv`;
     makeCsv = () => {
       const rows = [["ATM report", who, when], []];
       for (const f of R.firsts) rows.push(["Balance on " + MONTHS[f.k.slice(5) - 1] + " 1st", "", plain(f.total)]);
-      rows.push(["Cash added", "", plain(R.add)], ["Withdrawal from bank", "", plain(R.out)], [], ["Date", "Location", "Type", "Amount", "Done by"]);
+      rows.push(["Cash added", "", plain(R.add)], ["Withdrawal from bank", "", plain(R.out)]);
+      if (R.firsts.length) rows.push(["Store commission", "", plain(R.comm)]);
+      rows.push([], ["Date", "Location", "Type", "Amount", "Done by"]);
       for (const e of R.entries) rows.push([mdy(e.ym, e.day), R.names.get(e.loc), e.type === "in" ? "Cash added" : "Withdrawal from bank", plain(e.cents), e.by || ""]);
-      if (!one) { rows.push([], ["Location", "Cash added", "Withdrawal from bank"]); for (const l of R.L) { const x = R.per.get(l.id); rows.push([l.name, plain(x.add), plain(x.out)]); } }
+      if (!one) { rows.push([], ["Location", "Cash added", "Withdrawal from bank", "Store commission"]); for (const l of R.L) { const x = R.per.get(l.id); rows.push([l.name, plain(x.add), plain(x.out), plain(x.comm)]); } }
       return csv(rows);
     };
   } else {
@@ -626,6 +690,8 @@ function reportsPage() {
 
   main.innerHTML = `<div class="${isRent ? "rentpage " : ""}report"><h2 class="noprint">Reports</h2>${controls}${body}</div>`;
   main.querySelectorAll("[data-k]").forEach(b => b.onclick = () => { rep.kind = b.dataset.k; render(); });
+  main.querySelectorAll("[data-v]").forEach(b => b.onclick = () => { rep.view = b.dataset.v; render(); });
+  document.body.classList.toggle("wide-print", tableMode);
   main.querySelectorAll("[data-p]").forEach(b => b.onclick = () => {
     if (b.dataset.p === "custom") { rep.preset = "custom"; render(); $("#rf1").focus(); return; }
     setPreset(b.dataset.p); render();
@@ -636,7 +702,7 @@ function reportsPage() {
     if (f > t) [f, t] = [t, f];
     rep.from = f; rep.to = t; rep.preset = f === t ? "day" : "custom"; render();
   };
-  $("#rf1").onchange = dates; $("#rf2").onchange = dates;
+  if ($("#rf1")) { $("#rf1").onchange = dates; $("#rf2").onchange = dates; }
   $("#rprev").onclick = () => { shiftRange(-1); render(); };
   $("#rnext").onclick = () => { shiftRange(1); render(); };
   if ($("#rloc")) $("#rloc").onchange = ev => { rep.loc = ev.target.value; render(); };
@@ -654,11 +720,11 @@ const plain = c => (c / 100).toFixed(2);
 const mdy = (k, d) => { const [y, m] = k.split("-"); return `${m}/${pad(d)}/${y}`; };
 
 function monthCsv(k) {
-  const rows = [["Location", "Balance on 1st", "Cash added", "Withdrawal from bank"]], T = [0, 0, 0];
+  const rows = [["Location", "Balance on 1st", "Cash added", "Withdrawal from bank", "Store commission"]], T = [0, 0, 0, 0];
   for (const l of locs()) {
     const s = sums(k, l.id);
-    rows.push([l.name, s.start === null ? "" : plain(s.start), plain(s.add), plain(s.out)]);
-    T[0] += s.start || 0; T[1] += s.add; T[2] += s.out;
+    rows.push([l.name, s.start === null ? "" : plain(s.start), plain(s.add), plain(s.out), s.comm === null ? "" : plain(s.comm)]);
+    T[0] += s.start || 0; T[1] += s.add; T[2] += s.out; T[3] += s.comm || 0;
   }
   rows.push(["ALL LOCATIONS", ...T.map(plain)], [], ["Date", "Location", "Type", "Amount", "Done by"]);
   for (const l of locs()) for (const e of atmEntries(k, l.id)) rows.push([mdy(k, e.day), l.name, e.type === "in" ? "Cash added" : "Withdrawal from bank", plain(e.cents), e.by || ""]);
@@ -676,6 +742,7 @@ function allCsv() {
   const L = new Map(locs().map(l => [l.id, l.name])), P = new Map(props().map(p => [p.id, p.name]));
   const all = [];
   for (const it of live("start")) if (L.has(it.loc) && it.cents !== null) all.push([it.ym, 1, 0, L.get(it.loc), "ATM balance on 1st", it.cents]);
+  for (const it of live("comm")) if (L.has(it.loc) && it.cents !== null) all.push([it.ym, 1, 1, L.get(it.loc), "ATM store commission", it.cents]);
   for (const e of live("atm")) if (L.has(e.loc)) all.push([e.ym, e.day, e.at || 0, L.get(e.loc), e.type === "in" ? "ATM cash added" : "ATM withdrawal from bank", e.cents, e.by || ""]);
   for (const e of live("pay")) if (P.has(e.prop)) all.push([e.ym, e.day, e.at || 0, P.get(e.prop), "Payment: " + ptypeOf(e), e.cents, e.by || ""]);
   all.sort((a, b) => a[0].localeCompare(b[0]) || a[1] - b[1] || a[2] - b[2]);
