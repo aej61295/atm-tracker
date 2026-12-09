@@ -80,7 +80,7 @@ function sums(k, loc) {
   let add = 0, out = 0;
   for (const e of atmEntries(k, loc)) e.type === "in" ? (add += e.cents) : (out += e.cents);
   const start = startOf(k, loc);
-  return { start, add, out, end: (start || 0) + add - out };
+  return { start, add, out };
 }
 
 // ---------- toast with undo ----------
@@ -199,24 +199,25 @@ function banner() {
 
 function atmHome() {
   const L = locs();
-  let T = { start: 0, add: 0, out: 0, end: 0 }, missing = 0;
+  let T = { start: 0, add: 0, out: 0 }, missing = 0;
   const items = L.map(l => {
     const s = sums(ym, l.id);
     if (s.start === null) missing++;
-    T.start += s.start || 0; T.add += s.add; T.out += s.out; T.end += s.end;
+    T.start += s.start || 0; T.add += s.add; T.out += s.out;
     return `<li><a class="loc" href="#atm/${esc(l.id)}">
-      <span class="n"><span>${esc(l.name)}</span><span class="bal">${s.start === null && !s.add && !s.out ? "" : money(s.end)}</span></span>
+      <span class="n"><span>${esc(l.name)}</span><span class="in">${s.add ? "+" + money(s.add) : ""}</span></span>
       <span class="s">${s.start === null ? `<span class="miss">1st balance not entered</span>` : `<span>1st: ${money(s.start)}</span>`}
-      <span class="in">Added ${money(s.add)}</span><span class="out">Withdrawn ${money(s.out)}</span></span></a></li>`;
+      ${s.out ? `<span class="out">Withdrawn ${money(s.out)}</span>` : ""}</span></a></li>`;
   }).join("");
   main.innerHTML = `${banner()}<span class="tag atm">ATM machines</span>
     <div class="board" aria-label="All locations, ${monthName(ym)}">
-      <div><div class="k">Balance on the 1st</div><div class="v">${money(T.start)}</div></div>
-      <div><div class="k">Balance now</div><div class="v y">${money(T.end)}</div></div>
-      <div><div class="k">Cash added</div><div class="v">${money(T.add)}</div></div>
-      <div><div class="k">Withdrawn</div><div class="v">${money(T.out)}</div></div>
+      <div class="wide"><div class="k">Balance on the 1st, all locations</div><div class="v">${money(T.start)}</div></div>
+      <div><div class="k">Cash added this month</div><div class="v y">${money(T.add)}</div></div>
+      <div><div class="k">Withdrawn this month</div><div class="v">${money(T.out)}</div></div>
     </div>
-    <p class="note">All ${L.length} locations. ${missing ? `${missing} still need the 1st-of-month balance.` : "Every 1st-of-month balance is in."} Tap a location to add money in or out.</p>
+    <p class="note">${missing ? `${missing} of ${L.length} locations still need the 1st-of-month balance.` : `Every 1st-of-month balance is in.`} Tap a location to enter its balance or add cash.</p>
+    ${dayByDay(L)}
+    <h3>Locations</h3>
     <ul class="locs">${items}</ul>
     <button class="btn ghost" id="addloc" type="button">+ Add another location</button>`;
   $("#addloc").onclick = () => {
@@ -224,6 +225,23 @@ function atmHome() {
     put(id, { k: "loc", name: "Location " + (L.length + 1), ord: nextOrd(L) });
     location.hash = "#atm/" + id;
   };
+}
+
+// Cash added (and withdrawn) each day this month, all locations together; tap a day to see which locations
+function dayByDay(L) {
+  const names = new Map(L.map(l => [l.id, l.name])), days = new Map();
+  for (const e of live("atm")) {
+    if (e.ym !== ym || !names.has(e.loc)) continue;
+    const d = days.get(e.day) || { add: 0, out: 0, list: [] };
+    e.type === "in" ? (d.add += e.cents) : (d.out += e.cents);
+    d.list.push(e); days.set(e.day, d);
+  }
+  const mon = MONTHS[ym.slice(5) - 1].slice(0, 3);
+  if (!days.size) return `<h3>Day by day</h3><p class="note">No cash added yet in ${monthName(ym)}.</p>`;
+  return `<h3>Day by day</h3><ul class="days">${[...days.entries()].sort((a, b) => b[0] - a[0]).map(([day, d]) => `<li><details>
+    <summary><span class="d">${mon} ${day}</span><span class="a in">${d.add ? "+" + money(d.add) : ""}</span>${d.out ? `<span class="a out">−${money(d.out)}</span>` : ""}</summary>
+    <ul>${d.list.sort(byDay).map(e => `<li><span>${esc(names.get(e.loc))}</span><span class="${e.type}">${e.type === "in" ? "+" : "−"}${money(e.cents)}</span></li>`).join("")}</ul>
+  </details></li>`).join("")}</ul>`;
 }
 
 let entryType = "in";
@@ -238,9 +256,8 @@ function locPage(id) {
   main.innerHTML = `<a class="back" href="#atm">‹ All ATM locations</a>
     <span class="tag atm">ATM</span><h2>${esc(l.name)}</h2>
     <div class="board">
-      <div><div class="k">Balance on the 1st</div><div class="v">${s.start === null ? "—" : money(s.start)}</div></div>
-      <div><div class="k">Balance now</div><div class="v y">${money(s.end)}</div></div>
-      <div><div class="k">Cash added</div><div class="v">${money(s.add)}</div></div>
+      <div class="wide"><div class="k">Balance on the 1st</div><div class="v">${s.start === null ? "—" : money(s.start)}</div></div>
+      <div><div class="k">Cash added</div><div class="v y">${money(s.add)}</div></div>
       <div><div class="k">Withdrawn</div><div class="v">${money(s.out)}</div></div>
     </div>
 
@@ -248,7 +265,7 @@ function locPage(id) {
     <form id="fstart"><div class="money"><input id="start" inputmode="decimal" autocomplete="off" placeholder="0.00" aria-label="Balance on the 1st" value="${s.start === null ? "" : (s.start / 100).toFixed(2)}"></div>
     <button class="btn navy" type="submit">Save 1st-of-month balance</button></form>
 
-    <h3>Add money in or out</h3>
+    <h3>Add cash</h3>
     <form id="fentry">
       <div class="seg" role="group" aria-label="Type">
         <button type="button" class="i" data-type="in" aria-pressed="${entryType === "in"}">Cash added</button>
@@ -261,7 +278,7 @@ function locPage(id) {
       <button class="btn" type="submit">Save</button>
     </form>
 
-    <h3>This month's entries</h3>
+    <h3>Day by day</h3>
     ${list ? `<ul class="entries">${list}</ul>` : `<p class="note">Nothing added yet for ${monthName(ym)}.</p>`}
 
     <h3>Location name</h3>
@@ -414,11 +431,11 @@ const plain = c => (c / 100).toFixed(2);
 const mdy = (k, d) => { const [y, m] = k.split("-"); return `${m}/${pad(d)}/${y}`; };
 
 function monthCsv(k) {
-  const rows = [["Location", "Balance on 1st", "Cash added", "Withdrawn", "Balance now"]], T = [0, 0, 0, 0];
+  const rows = [["Location", "Balance on 1st", "Cash added", "Withdrawn"]], T = [0, 0, 0];
   for (const l of locs()) {
     const s = sums(k, l.id);
-    rows.push([l.name, s.start === null ? "" : plain(s.start), plain(s.add), plain(s.out), plain(s.end)]);
-    T[0] += s.start || 0; T[1] += s.add; T[2] += s.out; T[3] += s.end;
+    rows.push([l.name, s.start === null ? "" : plain(s.start), plain(s.add), plain(s.out)]);
+    T[0] += s.start || 0; T[1] += s.add; T[2] += s.out;
   }
   rows.push(["ALL LOCATIONS", ...T.map(plain)], [], ["Date", "Location", "Type", "Amount"]);
   for (const l of locs()) for (const e of atmEntries(k, l.id)) rows.push([mdy(k, e.day), l.name, e.type === "in" ? "Cash added" : "Withdrawal", plain(e.cents)]);
