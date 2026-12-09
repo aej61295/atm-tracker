@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; worker-src 'self'; base-uri 'self'; form-action 'self'; object-src 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ATM &amp; Rent Tracker</title>
+<meta name="description" content="Track ATM cash (1st-of-month balance, cash added, withdrawals) and rent payments from each property.">
+<meta name="theme-color" content="#12263a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Cash Tracker">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="preload" href="fonts/barlow-condensed-latin-700-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="top">
+  <h1 class="brand">ATM &amp; Rent <span>Tracker</span></h1>
+  <div class="month" role="group" aria-label="Month">
+    <button type="button" id="prev" aria-label="Previous month">‹</button>
+    <span id="mlabel" aria-live="polite"></span>
+    <button type="button" id="next" aria-label="Next month">›</button>
+  </div>
+</header>
+<main id="main" tabindex="-1"><p class="note">Loading…</p></main>
+<nav class="tabs" aria-label="Sections">
+  <a href="#atm" data-t="atm"><svg class="ico" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18M7 15h4"/></svg>ATMs</a>
+  <a href="#rent" data-t="rent"><svg class="ico" viewBox="0 0 24 24"><path d="M3 11l9-8 9 8M5 10v10h14V10M10 20v-5h4v5"/></svg>Rent</a>
+  <a href="#backup" data-t="backup"><svg class="ico" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 19h16"/></svg>Backup</a>
+</nav>
+<div class="toast" id="toast" role="status" aria-live="polite"><span id="toast-t"></span><button id="toast-undo" type="button">Undo</button></div>
+<script src="app.js"></script>
+</body>
+</html>

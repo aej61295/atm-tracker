@@ -1,0 +1,86 @@
+/* Same look as the station command center: sign navy, canopy red, price yellow, Barlow. Big targets for phones. */
+@font-face{font-family:Barlow;font-weight:400;font-display:swap;src:url(fonts/barlow-latin-400-normal.woff2) format("woff2")}
+@font-face{font-family:Barlow;font-weight:600;font-display:swap;src:url(fonts/barlow-latin-600-normal.woff2) format("woff2")}
+@font-face{font-family:"Barlow Condensed";font-weight:700;font-display:swap;src:url(fonts/barlow-condensed-latin-700-normal.woff2) format("woff2")}
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0c151e);--ink:light-dark(#111820,#eef2f6);--mute:light-dark(#56616b,#9eabb7);--line:light-dark(#dde3e8,#233140);--panel:light-dark(#f2f4f6,#14202b);--sign:#12263a;--sign2:#1b3550;--red:#d7261e;--yel:#ffc20e;--good:light-dark(#17703a,#5fd08a);--bad:light-dark(#c01d16,#ff6b63)}
+*{box-sizing:border-box;min-width:0}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 Barlow,system-ui,-apple-system,"Segoe UI",sans-serif;-webkit-tap-highlight-color:transparent}
+button,a,input,select,label{touch-action:manipulation}
+h1,h2,h3,.num{font-family:"Barlow Condensed",Barlow,sans-serif;font-weight:700;line-height:1.05}
+:focus-visible{outline:3px solid var(--yel);outline-offset:2px}
+
+.top{background:var(--sign);color:#fff;padding:calc(10px + env(safe-area-inset-top,0px)) 16px 10px;border-bottom:5px solid var(--red);position:sticky;top:0;z-index:20}
+.brand{margin:0;font-size:24px}
+.brand span{color:var(--yel)}
+.month{display:flex;align-items:center;justify-content:space-between;margin-top:6px}
+.month button{width:52px;height:46px;border:1.5px solid #3c5670;background:transparent;color:#fff;border-radius:12px;font-size:28px;line-height:1;cursor:pointer}
+.month span{font:700 26px "Barlow Condensed",sans-serif;color:var(--yel)}
+
+main{max-width:760px;margin:0 auto;padding:16px 16px calc(100px + env(safe-area-inset-bottom,0px));outline:none}
+.tabs{position:fixed;left:0;right:0;bottom:0;background:var(--bg);border-top:1px solid var(--line);display:grid;grid-template-columns:1fr 1fr 1fr;padding-bottom:env(safe-area-inset-bottom,0px);z-index:20}
+.tabs a{display:grid;place-items:center;gap:2px;min-height:62px;color:var(--mute);text-decoration:none;font-weight:600;font-size:14px}
+.tabs a[aria-current=page]{color:var(--red);box-shadow:inset 0 3px 0 var(--red)}
+.ico{width:24px;height:24px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+
+h2{font-size:32px;margin:4px 0 12px}
+h3{font-size:22px;margin:24px 0 8px}
+.note{color:var(--mute);font-size:15px;margin:6px 0}
+.warn{background:light-dark(#fff6d6,#3a3010);border-left:5px solid var(--yel);padding:10px 14px;border-radius:8px;margin:0 0 14px}
+
+.board{background:var(--sign);color:#fff;border-radius:14px;padding:14px 16px;display:grid;grid-template-columns:1fr 1fr;gap:12px 16px;border-bottom:5px solid var(--red)}
+.board .k{color:#b9c7d4;font-size:14px}
+.board .v{font:700 clamp(26px,7vw,40px)/1.05 "Barlow Condensed",sans-serif;color:#fff;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.board .v.y{color:var(--yel)}
+
+.locs{list-style:none;margin:14px 0 0;padding:0;display:grid;gap:10px}
+.loc{display:block;text-decoration:none;color:inherit;border:1.5px solid var(--line);border-radius:14px;padding:12px 14px;background:var(--panel)}
+.loc:active{border-color:var(--mute)}
+.loc .n{display:flex;justify-content:space-between;gap:8px;font:700 22px "Barlow Condensed",sans-serif}
+.loc .n .bal{color:var(--ink);font-variant-numeric:tabular-nums}
+.loc .s{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:15px;color:var(--mute)}
+.loc .miss{color:var(--bad);font-weight:600}
+.in{color:var(--good)} .out{color:var(--bad)}
+
+label{display:block;font-weight:600;margin:14px 0 6px}
+input{width:100%;min-height:54px;border:1.5px solid var(--line);border-radius:12px;background:var(--bg);color:var(--ink);font:600 22px Barlow,sans-serif;padding:0 14px}
+input:focus{border-color:var(--sign2)}
+.money{position:relative}
+.money::before{content:"$";position:absolute;left:14px;top:50%;transform:translateY(-50%);font:600 22px Barlow,sans-serif;color:var(--mute)}
+.money input{padding-left:32px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}
+.seg{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:6px}
+.seg button{min-height:54px;border:2px solid var(--line);border-radius:12px;background:var(--bg);color:var(--ink);font:700 20px "Barlow Condensed",sans-serif;cursor:pointer}
+.seg button[aria-pressed=true].i{background:var(--good);border-color:var(--good);color:#fff}
+.seg button[aria-pressed=true].o{background:var(--bad);border-color:var(--bad);color:#fff}
+.btn{min-height:54px;width:100%;border:0;border-radius:12px;background:var(--red);color:#fff;font:700 21px "Barlow Condensed",sans-serif;cursor:pointer;padding:0 18px;margin-top:14px;display:flex;align-items:center;justify-content:center;text-decoration:none}
+.btn.navy{background:var(--sign)}
+.btn.ghost{background:transparent;color:var(--ink);border:1.5px solid var(--line)}
+.back{display:inline-block;color:var(--mute);text-decoration:none;font-weight:600;padding:6px 0;min-height:40px}
+
+.entries{list-style:none;margin:0;padding:0}
+.entries li{display:grid;grid-template-columns:4.2em minmax(0,1fr) auto;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}
+.entries .d{color:var(--mute);font-weight:600}
+.entries .a{font:700 22px "Barlow Condensed",sans-serif;font-variant-numeric:tabular-nums}
+.entries button{border:0;background:none;color:var(--mute);font-size:15px;min-height:44px;padding:0 8px;cursor:pointer;text-decoration:underline}
+
+.toast{position:fixed;left:50%;bottom:calc(84px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:var(--sign);color:#fff;padding:10px 16px;border-radius:12px;display:none;gap:14px;align-items:center;z-index:40;max-width:calc(100vw - 32px);box-shadow:0 4px 14px rgba(0,0,0,.25)}
+.toast.on{display:flex}
+.toast button{background:none;border:0;color:var(--yel);font:700 17px Barlow,sans-serif;cursor:pointer;min-height:40px}
+.toast button[hidden]{display:none}
+
+/* Rent pages use a green sign so they never look like the ATM pages */
+.tag{display:inline-block;font:700 15px Barlow,sans-serif;letter-spacing:.06em;text-transform:uppercase;border-radius:6px;padding:2px 10px;margin:0 0 6px}
+.tag.atm{background:var(--sign);color:var(--yel)}
+.tag.rent{background:#13633a;color:#fff}
+.board.rent{background:#13633a;border-bottom-color:#0b3f24}
+.board.rent .k{color:#cfe8d9}
+.board.rent .v.y{color:#fff3b0}
+.rentpage .loc{border-left:6px solid #13633a}
+.rentpage .btn.navy{background:#13633a}
+.st{font:700 15px Barlow,sans-serif;border-radius:20px;padding:1px 10px;white-space:nowrap}
+.st.paid{background:light-dark(#d8f0e1,#164a2c);color:var(--good)}
+.st.part{background:light-dark(#fff1c2,#4a3d10);color:light-dark(#7a5a00,#ffd765)}
+.st.none{background:light-dark(#fde0de,#4a1916);color:var(--bad)}
+.danger-link{background:none;border:0;color:var(--bad);font:600 16px Barlow,sans-serif;text-decoration:underline;min-height:44px;margin-top:14px;cursor:pointer;padding:0}
+.btn.navy.green{background:#13633a}
