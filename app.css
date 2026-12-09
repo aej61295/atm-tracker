@@ -161,3 +161,12 @@ table.t td.l,table.t th.l{text-align:left}
 .people button[aria-pressed=true] .av{background:#fff;color:var(--pc);font-size:0}
 .people button[aria-pressed=true] .av::after{content:"✓";font-size:21px}
 .entries .by{display:inline-block;margin-top:3px;font:600 13px Barlow,sans-serif;color:var(--pc);background:var(--pt);border-radius:12px;padding:1px 9px}
+.ptypes{display:flex;flex-wrap:wrap;gap:8px}
+.ptypes button{min-height:46px;padding:0 16px;border:2px solid var(--line);border-radius:24px;background:var(--bg);color:var(--ink);font:600 16px Barlow,sans-serif;cursor:pointer}
+.ptypes button[aria-pressed=true]{background:#13633a;border-color:#13633a;color:#fff}
+#otherbox[hidden]{display:none}
+.tags{display:flex;flex-wrap:wrap;gap:4px;margin-top:3px}
+.tags .by{margin-top:0}
+.ptag{display:inline-block;font:600 13px Barlow,sans-serif;color:light-dark(#13633a,#8fdcae);background:light-dark(#e3f3ea,#163a26);border-radius:12px;padding:1px 9px}
+table.t .by{display:inline-block;font:600 13px Barlow,sans-serif;color:var(--pc);background:var(--pt);border-radius:12px;padding:1px 9px}
+@media print{.ptag,table.t .by{background:none!important;color:#000!important;border:1px solid #999}}
