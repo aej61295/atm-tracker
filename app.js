@@ -2,7 +2,7 @@
 // Every change is saved on this phone first, so it works with no signal. When syncing is set up and the family
 // account is signed in, changes are copied to Supabase and to the other phone. Money is kept in whole cents.
 "use strict";
-const APP_VERSION = "13";
+const APP_VERSION = "15";
 const KEY = "atm-tracker-v2", OLD_KEY = "atm-tracker-v1";
 const $ = s => document.querySelector(s);
 const main = $("#main");
@@ -349,42 +349,52 @@ function locPage(id) {
 }
 
 // ---------- rent ----------
-const PTYPES = ["Rent", "Inventory payment", "Loan payment", "Employee tax"];
+// Each line on her monthly sheet is its own item: a name, what it's for, and the amount due every month.
+// Paid Y/N is worked out from the payments logged on it that month.
+const PTYPES = ["Rent", "Inventory payment", "Loan payment", "Property tax", "Insurance", "Employee tax"];
 const ptypeOf = e => e.ptype || "Rent";
-const isRentPay = e => ptypeOf(e) === "Rent";
-let payType = "Rent";
+let payType = "Rent", payFor = null;
+// Amount due in a month: the latest amount set on or before that month, so changing it never rewrites past months
+function dueOf(p, k) {
+  let v = p.rent;
+  for (const m of Object.keys(p.amts || {}).sort()) if (m <= k) v = p.amts[m];
+  return v;
+}
 function rentSums(k, p) {
-  const all = payments(k, p.id), got = all.filter(isRentPay).reduce((a, e) => a + e.cents, 0);
-  const other = all.filter(e => !isRentPay(e)).reduce((a, e) => a + e.cents, 0);
-  const due = p.rent;
+  const all = payments(k, p.id), got = all.reduce((a, e) => a + e.cents, 0);
+  const due = dueOf(p, k);
   const status = due ? (got >= due ? "paid" : got > 0 ? "part" : "none") : (got > 0 ? "paid" : "none");
-  return { got, other, due, status, left: due ? Math.max(0, due - got) : 0 };
+  const dep = !all.length ? "" : all.every(e => e.dep) ? "yes" : all.some(e => e.dep) ? "part" : "no";
+  const accts = [...new Set(all.filter(e => e.acct).map(e => e.acct))];
+  return { got, due, status, left: due ? Math.max(0, due - got) : 0, dep, accts, count: all.length };
 }
 const stLabel = s => s.status === "paid" ? "Paid" : s.status === "part" ? "Owes " + money(s.left) : "Not paid";
+const depLabel = s => s.dep === "yes" ? "Deposited" : s.dep === "part" ? "Partly deposited" : s.dep === "no" ? "Not deposited" : "";
+const accounts = () => [...new Set(live("pay").map(e => e.acct).filter(Boolean))].sort();
 
 function rentHome() {
   const P = props();
-  let due = 0, got = 0, paid = 0, other = 0;
+  let due = 0, got = 0, paid = 0, undep = 0;
   const items = P.map(p => {
     const s = rentSums(ym, p);
-    due += s.due || 0; got += s.got; other += s.other; if (s.status === "paid") paid++;
+    due += s.due || 0; got += s.got; if (s.status === "paid") paid++; if (s.dep === "no" || s.dep === "part") undep++;
     return `<li><a class="loc" href="#rent/${esc(p.id)}">
       <span class="n"><span>${esc(p.name)}</span><span class="st ${s.status}">${stLabel(s)}</span></span>
-      <span class="s"><span>Rent ${s.due ? money(s.due) : "not set"}</span><span class="in">Rent paid ${money(s.got)}</span>${s.other ? `<span>Other payments ${money(s.other)}</span>` : ""}</span></a></li>`;
+      <span class="s"><span class="ptag">${esc(p.ptype || "Rent")}</span><span>Due ${s.due ? money(s.due) : "not set"}</span>${s.got ? `<span class="in">Paid ${money(s.got)}</span>` : ""}${s.dep ? `<span class="dep ${s.dep}">${depLabel(s)}</span>` : ""}</span></a></li>`;
   }).join("");
-  main.innerHTML = `<div class="rentpage">${banner()}<span class="tag rent">Rent</span>
-    <div class="board rent" aria-label="All properties, ${monthName(ym)}">
-      <div><div class="k">Rent due this month</div><div class="v">${money(due)}</div></div>
-      <div><div class="k">Rent received</div><div class="v y">${money(got)}</div></div>
-      <div><div class="k">Rent still owed</div><div class="v">${money(Math.max(0, due - got))}</div></div>
-      <div><div class="k">Other payments</div><div class="v">${money(other)}</div></div>
+  main.innerHTML = `<div class="rentpage">${banner()}<span class="tag rent">Rent &amp; payments</span>
+    <div class="board rent" aria-label="${monthName(ym)}">
+      <div><div class="k">Due this month</div><div class="v">${money(due)}</div></div>
+      <div><div class="k">Received</div><div class="v y">${money(got)}</div></div>
+      <div><div class="k">Still owed</div><div class="v">${money(P.reduce((a, p) => a + rentSums(ym, p).left, 0))}</div></div>
+      <div><div class="k">Paid in full</div><div class="v">${paid} of ${P.length}</div></div>
     </div>
-    <p class="note">${paid} of ${P.length} paid rent in full. Tap a property to record a payment (rent, inventory, loan, employee tax or other), set its monthly rent, or rename it.</p>
+    <p class="note">${undep ? `${undep} paid ${undep === 1 ? "item hasn't" : "items haven't"} been marked deposited. ` : ""}Tap an item to record a payment. The Monthly table in Reports shows this month like her paper sheet.</p>
     <ul class="locs">${items}</ul>
-    <button class="btn ghost" id="addprop" type="button">+ Add a property</button></div>`;
+    <button class="btn ghost" id="addprop" type="button">+ Add an item</button></div>`;
   $("#addprop").onclick = () => {
     const id = "P" + uid();
-    put(id, { k: "prop", name: "Property " + (P.length + 1), rent: null, ord: nextOrd(P) });
+    put(id, { k: "prop", name: "New item " + (P.length + 1), rent: null, ptype: "Rent", ord: nextOrd(P) });
     location.hash = "#rent/" + id;
   };
 }
@@ -392,46 +402,67 @@ function rentHome() {
 function propPage(id) {
   const p = props().find(x => x.id === id);
   if (!p) { location.hash = "#rent"; return; }
-  const s = rentSums(ym, p), mon = MONTHS[ym.slice(5) - 1];
+  if (payFor !== id) { payFor = id; payType = PTYPES.includes(p.ptype || "Rent") ? (p.ptype || "Rent") : "Other"; }
+  const s = rentSums(ym, p), mon = MONTHS[ym.slice(5) - 1], A = accounts();
   const list = payments(ym, id).map(e =>
-    `<li><span class="d">${mon.slice(0, 3)} ${e.day}</span><span class="a in">+${money(e.cents)}<span class="tags"><span class="ptag">${esc(ptypeOf(e))}</span>${e.by ? `<span class="by p-${esc(e.by.toLowerCase())}">${esc(e.by)}</span>` : ""}</span></span>
-      <button type="button" data-del="${esc(e.id)}" aria-label="Delete ${money(e.cents)} on day ${e.day}">Delete</button></li>`).join("");
-  main.innerHTML = `<div class="rentpage"><a class="back" href="#rent">‹ All properties</a>
-    <span class="tag rent">Rent</span><h2>${esc(p.name)}</h2>
+    `<li><span class="d">${mon.slice(0, 3)} ${e.day}</span><span class="a in">+${money(e.cents)}<span class="tags"><span class="ptag">${esc(ptypeOf(e))}</span>${e.by ? `<span class="by p-${esc(e.by.toLowerCase())}">${esc(e.by)}</span>` : ""}${e.acct ? `<span class="acct">${esc(e.acct)}</span>` : ""}<span class="dep ${e.dep ? "yes" : "no"}">${e.dep ? "Deposited" : "Not deposited"}</span></span></span>
+      <span class="acts3">${e.dep ? "" : `<button type="button" data-dep="${esc(e.id)}">Mark deposited</button>`}<button type="button" data-del="${esc(e.id)}" aria-label="Delete ${money(e.cents)} on day ${e.day}">Delete</button></span></li>`).join("");
+  const otherType = PTYPES.includes(p.ptype || "Rent") ? "" : p.ptype;
+  main.innerHTML = `<div class="rentpage"><a class="back" href="#rent">‹ All items</a>
+    <span class="tag rent">${esc(p.ptype || "Rent")}</span><h2>${esc(p.name)}</h2>
     <div class="board rent">
-      <div><div class="k">Monthly rent</div><div class="v">${s.due ? money(s.due) : "—"}</div></div>
-      <div><div class="k">Rent received in ${mon}</div><div class="v y">${money(s.got)}</div></div>
-      <div><div class="k">Rent status</div><div class="v">${stLabel(s)}</div></div>
-      <div><div class="k">Other payments</div><div class="v">${money(s.other)}</div></div>
+      <div><div class="k">Due each month</div><div class="v">${s.due ? money(s.due) : "—"}</div></div>
+      <div><div class="k">Paid in ${mon}</div><div class="v y">${money(s.got)}</div></div>
+      <div><div class="k">Paid?</div><div class="v">${stLabel(s)}</div></div>
+      <div><div class="k">Deposited?</div><div class="v">${s.dep ? depLabel(s).replace(" deposited", "") .replace("Deposited", "Yes").replace("Not", "No") : "—"}</div></div>
     </div>
 
-    <h3>Record a payment</h3>
+    <h3>Record a payment for ${mon}</h3>
     <form id="fpay">
       <p class="lbl">Payment type</p>
       <div class="ptypes" role="group" aria-label="Payment type">${[...PTYPES, "Other"].map(t => `<button type="button" data-pt="${t}" aria-pressed="${payType === t}">${t}</button>`).join("")}</div>
-      <div id="otherbox"${payType === "Other" ? "" : " hidden"}><label for="otype">What kind of payment?</label><input id="otype" autocomplete="off" placeholder="e.g. Repair, Utilities"></div>
+      <div id="otherbox"${payType === "Other" ? "" : " hidden"}><label for="otype">What kind of payment?</label><input id="otype" autocomplete="off" placeholder="e.g. Repair, Utilities" value="${esc(otherType)}"></div>
       <p class="lbl">Done by</p>
       <div class="people" role="group" aria-label="Done by">${PEOPLE.map(n => `<button type="button" data-by="${n}" class="p-${n.toLowerCase()}" aria-pressed="${doneBy === n}"><span class="av" aria-hidden="true">${n[0]}</span>${n}</button>`).join("")}</div>
       <div class="two">
-        <div><label for="amt">Amount</label><div class="money"><input id="amt" inputmode="decimal" autocomplete="off" placeholder="0.00" value="${s.left && payType === "Rent" ? (s.left / 100).toFixed(2) : ""}" required></div></div>
+        <div><label for="amt">Amount</label><div class="money"><input id="amt" inputmode="decimal" autocomplete="off" placeholder="0.00" value="${s.left ? (s.left / 100).toFixed(2) : ""}" required></div></div>
         <div><label for="day">Day paid</label><input id="day" type="number" inputmode="numeric" min="1" max="${daysIn(ym)}" value="${todayIn(ym)}" required></div>
       </div>
+      <p class="lbl">Deposited?</p>
+      <div class="yn" role="group" aria-label="Deposited"><button type="button" data-yn="yes" aria-pressed="false">Yes</button><button type="button" data-yn="no" aria-pressed="true">Not yet</button></div>
+      <p class="lbl">Cash or which bank account? <span class="opt">(optional)</span></p>
+      <div class="ptypes" role="group" aria-label="Cash or bank account">${["Cash", ...A.filter(a => a !== "Cash")].map(a => `<button type="button" data-ac="${esc(a)}" aria-pressed="false">${esc(a)}</button>`).join("")}<button type="button" data-ac="" id="newac" aria-pressed="false">+ Bank account</button></div>
+      <div id="acctbox" hidden><label for="acct">Bank account name</label><input id="acct" autocomplete="off" placeholder="e.g. Wells Fargo checking"></div>
       <button class="btn navy" type="submit">Save payment for ${mon}</button>
     </form>
 
     <h3>Payments in ${mon}</h3>
     ${list ? `<ul class="entries">${list}</ul>` : `<p class="note">No payments yet for ${monthName(ym)}.</p>`}
 
-    <h3>Monthly rent amount</h3>
-    <form id="frent"><div class="money"><input id="rent" inputmode="decimal" autocomplete="off" placeholder="0.00" aria-label="Monthly rent" value="${p.rent ? (p.rent / 100).toFixed(2) : ""}"></div>
-    <button class="btn ghost" type="submit">Save rent amount</button></form>
-
-    <h3>Property name</h3>
-    <form id="fname"><input id="name" value="${esc(p.name)}" aria-label="Property name" autocomplete="off">
-    <button class="btn ghost" type="submit">Save name</button></form>
-    <button class="danger-link" id="rm" type="button">Remove this property</button></div>`;
+    <h3>Item details</h3>
+    <form id="fitem">
+      <label for="name">Name</label><input id="name" value="${esc(p.name)}" autocomplete="off">
+      <label for="rent">Amount due each month</label><div class="money"><input id="rent" inputmode="decimal" autocomplete="off" placeholder="0.00" value="${s.due ? (s.due / 100).toFixed(2) : ""}"></div>
+      <p class="note">A new amount counts from ${mon} on. Earlier months keep their old amount.</p>
+      <label for="itype">What it's for</label><input id="itype" list="itypes" autocomplete="off" value="${esc(p.ptype || "Rent")}">
+      <datalist id="itypes">${PTYPES.map(t => `<option value="${t}">`).join("")}</datalist>
+      <button class="btn ghost" type="submit">Save item details</button>
+    </form>
+    <button class="danger-link" id="rm" type="button">Remove this item</button></div>`;
 
   const { id: _, ...base } = p;
+  let dep = false, acctPick = "";
+  main.querySelectorAll("[data-yn]").forEach(b => b.onclick = () => {
+    dep = b.dataset.yn === "yes";
+    main.querySelectorAll("[data-yn]").forEach(x => x.setAttribute("aria-pressed", x === b));
+  });
+  main.querySelectorAll("[data-ac]").forEach(b => b.onclick = () => {
+    const on = b.getAttribute("aria-pressed") !== "true";   // tap again to clear
+    main.querySelectorAll("[data-ac]").forEach(x => x.setAttribute("aria-pressed", on && x === b));
+    acctPick = on ? b.dataset.ac : "";
+    $("#acctbox").hidden = !(on && b.id === "newac");
+    if (on && b.id === "newac") $("#acct").focus();
+  });
   $("#fpay").onsubmit = ev => {
     ev.preventDefault();
     const c = toCents($("#amt").value), day = parseInt($("#day").value, 10);
@@ -440,44 +471,81 @@ function propPage(id) {
     const ptype = payType === "Other" ? $("#otype").value.trim() : payType;
     if (!ptype) { toast("Type what kind of payment it is"); $("#otype").focus(); return; }
     if (!doneBy) { toast("Tap who did it: " + PEOPLE.join(", ")); return; }
+    const acct = !$("#acctbox").hidden ? $("#acct").value.trim() : acctPick;
     const eid = uid();
-    put(eid, { k: "pay", ym, prop: id, cents: c, day, ptype, by: doneBy, at: Date.now() });
+    put(eid, { k: "pay", ym, prop: id, cents: c, day, ptype, by: doneBy, dep, acct, at: Date.now() });
     document.activeElement.blur(); render();
     toast(ptype + " " + money(c) + " saved", () => remove(eid));
   };
-  const prefill = s.left ? (s.left / 100).toFixed(2) : "";
   main.querySelectorAll("[data-pt]").forEach(b => b.onclick = () => {
     payType = b.dataset.pt;
     main.querySelectorAll("[data-pt]").forEach(x => x.setAttribute("aria-pressed", x === b));
     $("#otherbox").hidden = payType !== "Other";
-    if (payType !== "Rent" && $("#amt").value === prefill) $("#amt").value = "";
-    if (payType === "Rent" && !$("#amt").value) $("#amt").value = prefill;
     if (payType === "Other") $("#otype").focus();
   });
   main.querySelectorAll("[data-by]").forEach(b => b.onclick = () => {
     doneBy = b.dataset.by; localStorage.setItem("atm-by", doneBy);
     main.querySelectorAll("[data-by]").forEach(x => x.setAttribute("aria-pressed", x === b));
   });
+  main.querySelectorAll("[data-dep]").forEach(b => b.onclick = () => {
+    const eid = b.dataset.dep, it = db.items[eid];
+    const ans = prompt("Which bank account? (optional, leave blank to skip)", it.acct && it.acct !== "Cash" ? it.acct : "");
+    if (ans === null) return;
+    const acct = ans.trim() || it.acct || "";
+    put(eid, Object.assign({}, it, { dep: true, acct })); render(); toast("Marked deposited" + (acct ? " · " + acct : ""), () => put(eid, Object.assign({}, it)));
+  });
   main.querySelectorAll("[data-del]").forEach(b => b.onclick = () => {
     const eid = b.dataset.del, gone = db.items[eid];
     remove(eid); render();
     toast("Deleted " + money(gone.cents), () => put(eid, Object.assign({}, gone, { del: false })));
   });
-  $("#frent").onsubmit = ev => {
+  $("#fitem").onsubmit = ev => {
     ev.preventDefault();
-    const v = $("#rent").value.trim(), c = v === "" ? null : toCents(v);
+    const n = $("#name").value.trim(), v = $("#rent").value.trim(), c = v === "" ? null : toCents(v), t = $("#itype").value.trim() || "Rent";
+    if (!n) { toast("Give it a name"); return; }
     if (v !== "" && (c === null || c < 0)) { toast("Type a number, like 1500"); return; }
-    put(id, Object.assign({}, base, { rent: c })); document.activeElement.blur(); render(); toast("Rent amount saved");
-  };
-  $("#fname").onsubmit = ev => {
-    ev.preventDefault();
-    const n = $("#name").value.trim(); if (!n) return;
-    put(id, Object.assign({}, base, { name: n })); document.activeElement.blur(); render(); toast("Name saved");
+    payFor = null;
+    const upd = { name: n, ptype: t };
+    if (c !== dueOf(p, ym)) upd.amts = Object.assign({}, p.amts || {}, { [ym]: c });
+    put(id, Object.assign({}, base, upd)); document.activeElement.blur(); render(); toast("Saved");
   };
   $("#rm").onclick = () => {
     remove(id); location.hash = "#rent";
     toast(p.name + " removed", () => put(id, Object.assign({}, base, { del: false })));
   };
+}
+
+// One-time setup: load her list of monthly items from a CSV file (Name, Type, Monthly amount).
+// The real list is kept out of this public code; it's imported on the phone and then syncs.
+function parseCsv(text) {
+  const rows = []; let row = [], cell = "", q = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (q) { if (ch === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += ch; }
+    else if (ch === '"') q = true;
+    else if (ch === ",") { row.push(cell); cell = ""; }
+    else if (ch === "\n" || ch === "\r") { if (ch === "\r" && text[i + 1] === "\n") i++; row.push(cell); rows.push(row); row = []; cell = ""; }
+    else cell += ch;
+  }
+  if (cell || row.length) { row.push(cell); rows.push(row); }
+  return rows.filter(r => r.some(c => c.trim()));
+}
+function importItems(text) {
+  const rows = parseCsv(text);
+  if (rows.length && /name/i.test(rows[0][0])) rows.shift();
+  const have = new Map(props().map(p => [p.name.trim().toLowerCase(), p]));
+  const P = props();
+  // drop the untouched "Property 1-3" placeholders
+  for (const p of P) if (/^Property \d+$/.test(p.name) && !p.rent && !live("pay").some(e => e.prop === p.id)) remove(p.id);
+  let ord = nextOrd(props()), added = 0, updated = 0;
+  for (const [name, type, amount] of rows) {
+    const n = (name || "").trim(); if (!n) continue;
+    const c = toCents(amount || ""), t = (type || "").trim() || "Rent";
+    const old = have.get(n.toLowerCase());
+    if (old) { const { id, ...b } = old; put(id, Object.assign(b, { rent: c, ptype: t })); updated++; }
+    else { put("P" + uid(), { k: "prop", name: n, rent: c, ptype: t, ord: ord++ }); added++; }
+  }
+  return { added, updated };
 }
 
 // ---------- reports: any date range, all ATM locations or one ----------
@@ -527,37 +595,46 @@ function reportData() {
   return { L, names, entries, firsts, days, per, add, out, comm };
 }
 function rentReportData() {
-  const P = props().filter(p => rep.prop === "all" || p.id === rep.prop), names = new Map(P.map(p => [p.id, p.name]));
+  const typeOk = p => rep.ptype === "all" || (rep.ptype === "Other" ? !PTYPES.includes(p.ptype || "Rent") : (p.ptype || "Rent") === rep.ptype);
+  const P = props().filter(p => (rep.prop === "all" || p.id === rep.prop) && typeOk(p)), names = new Map(P.map(p => [p.id, p.name]));
   const inRange = live("pay").filter(e => names.has(e.prop)).map(e => Object.assign({ date: e.ym + "-" + pad(e.day) }, e))
     .filter(e => e.date >= rep.from && e.date <= rep.to).sort((a, b) => a.date.localeCompare(b.date) || (a.at || 0) - (b.at || 0));
-  const entries = inRange.filter(e => (rep.by === "all" || e.by === rep.by) && (rep.ptype === "all" || (rep.ptype === "Other" ? !PTYPES.includes(ptypeOf(e)) : ptypeOf(e) === rep.ptype)));
-  // rent due only makes sense for whole months: count them when the dates run from a 1st to a month's last day
+  const entries = inRange.filter(e => rep.by === "all" || e.by === rep.by);
+  // amounts due only make sense for whole months: count them when the dates run from a 1st to a month's last day
   const f = parseIso(rep.from), t = parseIso(rep.to), endOfT = new Date(t.getFullYear(), t.getMonth() + 1, 0).getDate();
   const months = f.getDate() === 1 && t.getDate() === endOfT ? (t.getFullYear() - f.getFullYear()) * 12 + t.getMonth() - f.getMonth() + 1 : 0;
-  const per = new Map(P.map(p => [p.id, { got: 0, rent: 0 }])), types = new Map();
+  const per = new Map(P.map(p => [p.id, { got: 0, all: 0 }])), types = new Map(), byMonth = new Map();
   let got = 0;
-  for (const e of entries) { got += e.cents; per.get(e.prop).got += e.cents; types.set(ptypeOf(e), (types.get(ptypeOf(e)) || 0) + e.cents); }
-  for (const e of inRange) if (isRentPay(e)) per.get(e.prop).rent += e.cents;   // owed uses every rent payment
-  const due = months ? P.reduce((a, p) => a + (p.rent || 0) * months, 0) : 0;
-  return { P, names, entries, per, types, got, months, due };
+  for (const e of entries) {
+    got += e.cents; per.get(e.prop).got += e.cents;
+    types.set(ptypeOf(e), (types.get(ptypeOf(e)) || 0) + e.cents);
+    const m = byMonth.get(e.ym) || { got: 0, undep: 0 }; m.got += e.cents; if (!e.dep) m.undep += e.cents; byMonth.set(e.ym, m);
+  }
+  for (const e of inRange) per.get(e.prop).all += e.cents;   // owed counts every payment, whoever logged it
+  // every month the dates touch, so the report can be split by month
+  const mlist = [];
+  for (let d = new Date(f.getFullYear(), f.getMonth(), 1); iso(d) <= rep.to; d = new Date(d.getFullYear(), d.getMonth() + 1, 1)) mlist.push(d.getFullYear() + "-" + pad(d.getMonth() + 1));
+  const dueR = p => months ? mlist.reduce((a, k) => a + (dueOf(p, k) || 0), 0) : 0;
+  const due = P.reduce((a, p) => a + dueR(p), 0);
+  return { P, names, entries, per, types, got, months, due, byMonth, mlist, dueR };
 }
 
 function reportsPage() {
   const isRent = rep.kind === "rent";
   const when = rep.from === rep.to ? nice(rep.from) : nice(rep.from) + " – " + nice(rep.to);
   const printed = new Date().toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
-  const tableMode = !isRent && rep.view === "table";
-  if (tableMode && rep.preset !== "month") setPreset("month", parseIso(rep.from));
+  const tableMode = !isRent && rep.view === "table", rentTable = isRent && rep.view === "table";
+  if ((tableMode || rentTable) && rep.preset !== "month") setPreset("month", parseIso(rep.from));
   const controls = `<div class="noprint">
       <div class="kind" role="group" aria-label="Report type">
         <button type="button" data-k="atm" class="atm" aria-pressed="${!isRent}">ATM report</button>
         <button type="button" data-k="rent" class="rent" aria-pressed="${isRent}">Payments report</button>
       </div>
-      ${!isRent ? `<div class="view" role="group" aria-label="Report layout">
+      <div class="view" role="group" aria-label="Report layout">
         <button type="button" data-v="summary" aria-pressed="${rep.view !== "table"}">Summary</button>
-        <button type="button" data-v="table" aria-pressed="${rep.view === "table"}">Monthly table</button>
-      </div>` : ""}
-      ${tableMode ? `<div class="mpick"><button type="button" id="rprev" aria-label="Previous month">‹</button><span>${monthName(rep.from.slice(0, 7))}</span><button type="button" id="rnext" aria-label="Next month">›</button></div>` : `<div class="presets" role="group" aria-label="Report period">
+        <button type="button" data-v="table" aria-pressed="${rep.view === "table"}">${isRent ? "Monthly sheet" : "Monthly table"}</button>
+      </div>
+      ${tableMode || rentTable ? `<div class="mpick"><button type="button" id="rprev" aria-label="Previous month">‹</button><span>${monthName(rep.from.slice(0, 7))}</span><button type="button" id="rnext" aria-label="Next month">›</button></div>` : `<div class="presets" role="group" aria-label="Report period">
         ${[["day", "Day"], ["week", "Week"], ["month", "Month"], ["custom", "Pick dates"]].map(([k, t]) => `<button type="button" data-p="${k}" aria-pressed="${rep.preset === k}">${t}</button>`).join("")}
       </div>
       <div class="range">
@@ -566,10 +643,10 @@ function reportsPage() {
         <div><label for="rf2">To</label><input type="date" id="rf2" value="${rep.to}"></div>
         <button type="button" id="rnext" aria-label="Later">›</button>
       </div>`}
-      ${isRent ? `<label for="rprop">Property</label>
-      <select id="rprop"><option value="all">All properties together</option>${props().map(p => `<option value="${esc(p.id)}"${p.id === rep.prop ? " selected" : ""}>${esc(p.name)}</option>`).join("")}</select>
-      <label for="rpt">Payment type</label>
-      <select id="rpt"><option value="all">All payment types</option>${[...PTYPES, "Other"].map(t => `<option${rep.ptype === t ? " selected" : ""}>${t}</option>`).join("")}</select>
+      ${isRent ? `<label for="rprop">Item</label>
+      <select id="rprop"><option value="all">All items together</option>${props().map(p => `<option value="${esc(p.id)}"${p.id === rep.prop ? " selected" : ""}>${esc(p.name)}</option>`).join("")}</select>
+      <label for="rpt">Type</label>
+      <select id="rpt"><option value="all">All types</option>${[...PTYPES, "Other"].map(t => `<option${rep.ptype === t ? " selected" : ""}>${t}</option>`).join("")}</select>
       <label for="rby">Done by</label>
       <select id="rby"><option value="all">Everyone</option>${PEOPLE.map(n => `<option${rep.by === n ? " selected" : ""}>${n}</option>`).join("")}</select>`
       : `<label for="rloc">Location</label>
@@ -650,45 +727,74 @@ function reportsPage() {
       if (!one) { rows.push([], ["Location", "Cash added", "Withdrawal from bank", "Store commission"]); for (const l of R.L) { const x = R.per.get(l.id); rows.push([l.name, plain(x.add), plain(x.out), plain(x.comm)]); } }
       return csv(rows);
     };
+  } else if (rentTable) {
+    // Her monthly sheet: each item, amount due, Paid Y/N (automatic), Deposited Y/N and which account
+    const k = rep.from.slice(0, 7), mon = monthName(k);
+    const typeOk = p => rep.ptype === "all" || (rep.ptype === "Other" ? !PTYPES.includes(p.ptype || "Rent") : (p.ptype || "Rent") === rep.ptype);
+    const P = props().filter(p => (rep.prop === "all" || p.id === rep.prop) && typeOk(p));
+    const rows = P.map(p => ({ p, s: rentSums(k, p) }));
+    const yn = s => s.status === "paid" ? `<b class="yes">Y</b>` : s.status === "part" ? `<b class="part">Part</b>` : `<b class="no">N</b>`;
+    const dyn = s => s.dep === "yes" ? `<b class="yes">Y</b>` : s.dep === "part" ? `<b class="part">Part</b>` : s.dep === "no" ? `<b class="no">N</b>` : "";
+    const T = rows.reduce((a, r) => ({ due: a.due + (r.s.due || 0), got: a.got + r.s.got }), { due: 0, got: 0 });
+    body = `<div class="ptitle"><span class="tag rent">Monthly sheet</span><h2>${esc(mon)}</h2><p class="note printonly">Printed ${esc(printed)}</p></div>
+    <div class="xwrap"><table class="st2">
+      <thead><tr><th class="l">Item</th><th>Amount due</th><th>Paid<br>Y/N</th><th>Amount paid</th><th>Deposited<br>Y/N</th><th class="l">Cash / bank account</th></tr></thead>
+      <tbody>${rows.map(({ p, s }) => `<tr><td class="l">${esc(p.name)}<br><span class="ptag">${esc(p.ptype || "Rent")}</span></td><td>${s.due ? money(s.due) : "—"}</td><td class="c">${yn(s)}</td><td>${s.got ? money(s.got) : ""}</td><td class="c">${dyn(s)}</td><td class="l">${esc(s.accts.join(", "))}</td></tr>`).join("")}</tbody>
+      <tfoot><tr><td class="l">Total</td><td>${money(T.due)}</td><td></td><td>${money(T.got)}</td><td></td><td></td></tr></tfoot>
+    </table></div>`;
+    file = `monthly-sheet-${k}.csv`;
+    makeCsv = () => {
+      const out = [[mon], ["Item", "Type", "Amount due", "Paid Y/N", "Amount paid", "Deposited Y/N", "Cash / bank account"]];
+      for (const { p, s } of rows) out.push([p.name, p.ptype || "Rent", s.due ? plain(s.due) : "", s.status === "paid" ? "Y" : s.status === "part" ? "Part" : "N", plain(s.got), s.dep === "yes" ? "Y" : s.dep === "part" ? "Part" : s.dep === "no" ? "N" : "", s.accts.join("; ")]);
+      out.push(["Total", "", plain(T.due), "", plain(T.got)]);
+      return csv(out);
+    };
   } else {
     const R = rentReportData(), one = rep.prop !== "all";
-    const who = (one ? (R.P[0] || {}).name || "" : "All properties") + (rep.ptype === "all" ? "" : " · " + rep.ptype) + (rep.by === "all" ? "" : " · done by " + rep.by);
-    const showDue = R.months && (rep.ptype === "all" || rep.ptype === "Rent");
-    const owedOf = p => Math.max(0, (p.rent || 0) * R.months - R.per.get(p.id).rent);
+    const who = (one ? (R.P[0] || {}).name || "" : "All items") + (rep.ptype === "all" ? "" : " · " + rep.ptype) + (rep.by === "all" ? "" : " · done by " + rep.by);
+    const owedOf = p => Math.max(0, R.dueR(p) - R.per.get(p.id).all);
     const owed = R.P.reduce((a, p) => a + owedOf(p), 0);
-    const tags = e => `<span class="ptag">${esc(ptypeOf(e))}</span>${e.by ? ` <span class="by p-${esc(e.by.toLowerCase())}">${esc(e.by)}</span>` : ""}`;
+    const tags = e => `<span class="ptag">${esc(ptypeOf(e))}</span>${e.by ? ` <span class="by p-${esc(e.by.toLowerCase())}">${esc(e.by)}</span>` : ""}${e.acct ? ` <span class="acct">${esc(e.acct)}</span>` : ""}${e.dep ? ` <span class="dep yes">Deposited</span>` : ` <span class="dep no">Not deposited</span>`}`;
+    // owed per month: each month's due minus what came in that month
+    const monthRow = k => { const due = R.P.reduce((a, p) => a + (dueOf(p, k) || 0), 0), got = R.P.reduce((a, p) => a + payments(k, p.id).reduce((x, e) => x + e.cents, 0), 0), m = R.byMonth.get(k) || { got: 0, undep: 0 }; return { k, due, got: m.got, left: R.P.reduce((a, p) => a + Math.max(0, (dueOf(p, k) || 0) - payments(k, p.id).reduce((x, e) => x + e.cents, 0)), 0), undep: m.undep, all: got }; };
+    const months = R.mlist.map(monthRow);
     body = `<div class="ptitle"><span class="tag rent">Payments report</span><h2>${esc(who)}</h2><p class="rtitle">${esc(when)}</p><p class="note printonly">Printed ${esc(printed)}</p></div>
     <div class="board rent">
-      <div class="wide"><div class="k">Total received${rep.ptype === "all" ? ", all payment types" : ""}</div><div class="v y">${money(R.got)}</div></div>
-      ${showDue ? `<div><div class="k">Rent due</div><div class="v">${money(R.due)}</div></div><div><div class="k">Rent still owed</div><div class="v">${money(owed)}</div></div>` : ""}
+      <div class="wide"><div class="k">Total received</div><div class="v y">${money(R.got)}</div></div>
+      ${R.months ? `<div><div class="k">Due</div><div class="v">${money(R.due)}</div></div><div><div class="k">Still owed</div><div class="v">${money(owed)}</div></div>` : ""}
     </div>
-    ${R.months || !(rep.ptype === "all" || rep.ptype === "Rent") ? "" : `<p class="note">Rent due and still owed show when the dates cover whole months (tap Month).</p>`}
+    ${R.months ? "" : `<p class="note">Amounts due and still owed show when the dates cover whole months (tap Month).</p>`}
+    ${months.length > 1 || R.months ? `<h3>By month</h3>
+    <table class="t"><thead><tr><th>Month</th>${R.months ? "<th>Due</th>" : ""}<th>Received</th>${R.months ? "<th>Still owed</th>" : ""}<th>Not deposited</th></tr></thead><tbody>
+      ${months.map(m => `<tr><td>${monthName(m.k)}</td>${R.months ? `<td>${money(m.due)}</td>` : ""}<td>${money(m.got)}</td>${R.months ? `<td class="${m.left ? "out" : ""}">${money(m.left)}</td>` : ""}<td>${m.undep ? money(m.undep) : "—"}</td></tr>`).join("")}
+    </tbody><tfoot><tr><td>Total</td>${R.months ? `<td>${money(R.due)}</td>` : ""}<td>${money(R.got)}</td>${R.months ? `<td>${money(months.reduce((a, m) => a + m.left, 0))}</td>` : ""}<td>${money(months.reduce((a, m) => a + m.undep, 0))}</td></tr></tfoot></table>` : ""}
     ${rep.ptype === "all" && R.types.size ? `<h3>By payment type</h3>
     <table class="t"><thead><tr><th>Type</th><th>Received</th></tr></thead><tbody>
       ${[...R.types.entries()].map(([t, c]) => `<tr><td>${esc(t)}</td><td>${money(c)}</td></tr>`).join("")}
     </tbody><tfoot><tr><td>Total</td><td>${money(R.got)}</td></tr></tfoot></table>` : ""}
     <h3>Payments, day by day</h3>
-    ${R.entries.length ? `<table class="t"><thead><tr><th>Day</th><th class="l">${one ? "Type" : "Property"}</th><th>Amount</th></tr></thead><tbody>
+    ${R.entries.length ? `<table class="t"><thead><tr><th>Day</th><th class="l">${one ? "Details" : "Item"}</th><th>Amount</th></tr></thead><tbody>
       ${R.entries.map(e => `<tr><td>${niceDay(e.date)}</td><td class="l">${one ? "" : esc(R.names.get(e.prop)) + "<br>"}${tags(e)}</td><td class="in">${money(e.cents)}</td></tr>`).join("")}
       </tbody><tfoot><tr><td>Total</td><td></td><td>${money(R.got)}</td></tr></tfoot></table>`
       : `<p class="note">No payments in these dates.</p>`}
-    ${one ? "" : `<h3>By property</h3>
-    <table class="t"><thead><tr><th>Property</th>${showDue ? "<th>Rent due</th>" : ""}<th>Received</th>${showDue ? "<th>Rent owed</th>" : ""}</tr></thead><tbody>
-      ${R.P.map(p => `<tr><td>${esc(p.name)}</td>${showDue ? `<td>${p.rent ? money(p.rent * R.months) : "—"}</td>` : ""}<td>${R.per.get(p.id).got ? money(R.per.get(p.id).got) : "—"}</td>${showDue ? `<td class="${owedOf(p) ? "out" : ""}">${p.rent ? (owedOf(p) ? money(owedOf(p)) : "Paid") : "—"}</td>` : ""}</tr>`).join("")}
-    </tbody><tfoot><tr><td>Total</td>${showDue ? `<td>${money(R.due)}</td>` : ""}<td>${money(R.got)}</td>${showDue ? `<td>${money(owed)}</td>` : ""}</tr></tfoot></table>`}`;
+    ${one ? "" : `<h3>By item</h3>
+    <table class="t"><thead><tr><th>Item</th>${R.months ? "<th>Due</th>" : ""}<th>Received</th>${R.months ? "<th>Owed</th>" : ""}</tr></thead><tbody>
+      ${R.P.map(p => `<tr><td>${esc(p.name)}</td>${R.months ? `<td>${R.dueR(p) ? money(R.dueR(p)) : "—"}</td>` : ""}<td>${R.per.get(p.id).got ? money(R.per.get(p.id).got) : "—"}</td>${R.months ? `<td class="${owedOf(p) ? "out" : ""}">${R.dueR(p) ? (owedOf(p) ? money(owedOf(p)) : "Paid") : "—"}</td>` : ""}</tr>`).join("")}
+    </tbody><tfoot><tr><td>Total</td>${R.months ? `<td>${money(R.due)}</td>` : ""}<td>${money(R.got)}</td>${R.months ? `<td>${money(owed)}</td>` : ""}</tr></tfoot></table>`}`;
     file = `payments-report-${rep.from}_to_${rep.to}.csv`;
     makeCsv = () => {
       const rows = [["Payments report", who, when], [], ["Total received", "", plain(R.got)]];
-      if (showDue) rows.push(["Rent due", "", plain(R.due)], ["Rent still owed", "", plain(owed)]);
+      if (R.months) rows.push(["Due", "", plain(R.due)], ["Still owed", "", plain(owed)]);
+      rows.push([], ["Month", "Due", "Received", "Still owed", "Not deposited"]);
+      for (const m of months) rows.push([monthName(m.k), R.months ? plain(m.due) : "", plain(m.got), R.months ? plain(m.left) : "", plain(m.undep)]);
       if (rep.ptype === "all") { rows.push([], ["Payment type", "Received"]); for (const [t, c] of R.types) rows.push([t, plain(c)]); }
-      rows.push([], ["Date", "Property", "Payment type", "Amount", "Done by"]);
-      for (const e of R.entries) rows.push([mdy(e.ym, e.day), R.names.get(e.prop), ptypeOf(e), plain(e.cents), e.by || ""]);
-      rows.push([], ["Property", "Received", "Rent due", "Rent still owed"]);
-      for (const p of R.P) rows.push([p.name, plain(R.per.get(p.id).got), showDue && p.rent ? plain(p.rent * R.months) : "", showDue && p.rent ? plain(owedOf(p)) : ""]);
+      rows.push([], ["Date", "Item", "Payment type", "Amount", "Done by", "Deposited", "Cash / bank account"]);
+      for (const e of R.entries) rows.push([mdy(e.ym, e.day), R.names.get(e.prop), ptypeOf(e), plain(e.cents), e.by || "", e.dep ? "Y" : "N", e.acct || ""]);
+      rows.push([], ["Item", "Received", "Due", "Still owed"]);
+      for (const p of R.P) rows.push([p.name, plain(R.per.get(p.id).got), R.dueR(p) ? plain(R.dueR(p)) : "", R.dueR(p) ? plain(owedOf(p)) : ""]);
       return csv(rows);
     };
   }
-
   main.innerHTML = `<div class="${isRent ? "rentpage " : ""}report"><h2 class="noprint">Reports</h2>${controls}${body}</div>`;
   main.querySelectorAll("[data-k]").forEach(b => b.onclick = () => { rep.kind = b.dataset.k; render(); });
   main.querySelectorAll("[data-v]").forEach(b => b.onclick = () => { rep.view = b.dataset.v; render(); });
@@ -732,10 +838,10 @@ function monthCsv(k) {
   return csv(rows);
 }
 function rentCsv(k) {
-  const rows = [["Property", "Monthly rent", "Rent received", "Rent still owed", "Status", "Other payments"]];
-  for (const p of props()) { const s = rentSums(k, p); rows.push([p.name, s.due ? plain(s.due) : "", plain(s.got), plain(s.left), stLabel(s), plain(s.other)]); }
-  rows.push([], ["Date", "Property", "Payment type", "Amount", "Done by"]);
-  for (const p of props()) for (const e of payments(k, p.id)) rows.push([mdy(k, e.day), p.name, ptypeOf(e), plain(e.cents), e.by || ""]);
+  const rows = [[monthName(k)], ["Item", "Type", "Amount due", "Paid Y/N", "Amount paid", "Still owed", "Deposited Y/N", "Cash / bank account"]];
+  for (const p of props()) { const s = rentSums(k, p); rows.push([p.name, p.ptype || "Rent", s.due ? plain(s.due) : "", s.status === "paid" ? "Y" : s.status === "part" ? "Part" : "N", plain(s.got), plain(s.left), s.dep === "yes" ? "Y" : s.dep === "part" ? "Part" : s.dep === "no" ? "N" : "", s.accts.join("; ")]); }
+  rows.push([], ["Date", "Item", "Payment type", "Amount", "Done by", "Deposited", "Cash / bank account"]);
+  for (const p of props()) for (const e of payments(k, p.id)) rows.push([mdy(k, e.day), p.name, ptypeOf(e), plain(e.cents), e.by || "", e.dep ? "Y" : "N", e.acct || ""]);
   return csv(rows);
 }
 function allCsv() {
@@ -797,6 +903,11 @@ function backupPage() {
     <button class="btn navy green" id="cr" type="button">Rent &amp; payments: ${monthName(ym)}</button>
     <button class="btn ghost" id="ca" type="button">Everything, every month</button>
 
+    <h3>Rent &amp; payments list</h3>
+    <p class="note">Load the list of monthly items (name, type, amount due) from a spreadsheet file (CSV). Items with the same name get their amounts updated.</p>
+    <label class="btn ghost" for="imp">Import list…</label>
+    <input id="imp" type="file" accept=".csv,text/csv,text/plain" hidden>
+
     <h3>Restore from a backup</h3>
     <p class="note">Replaces everything with what is in the backup file${Sync.user ? ", on both phones" : ""}.</p>
     <label class="btn ghost" for="rf">Choose backup file…</label>
@@ -827,6 +938,14 @@ function backupPage() {
   $("#cm").onclick = () => giveFile(`atm-${ym}.csv`, monthCsv(ym), "text/csv");
   $("#cr").onclick = () => giveFile(`rent-${ym}.csv`, rentCsv(ym), "text/csv");
   $("#ca").onclick = () => giveFile(`tracker-all-${stamp()}.csv`, allCsv(), "text/csv");
+  $("#imp").onchange = async ev => {
+    const file = ev.target.files[0]; if (!file) return;
+    try {
+      const r = importItems(await file.text());
+      if (!r.added && !r.updated) throw 0;
+      toast(`Imported: ${r.added} new, ${r.updated} updated`); location.hash = "#rent";
+    } catch (e) { toast("Couldn't read that list. It needs Name, Type, Monthly amount columns."); }
+  };
   $("#rf").onchange = async ev => {
     const file = ev.target.files[0]; if (!file) return;
     try {

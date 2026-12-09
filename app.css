@@ -206,3 +206,37 @@ table.t .by{display:inline-block;font:600 13px Barlow,sans-serif;color:var(--pc)
 .xt tr.comm td,.xt tr.comm th{font-weight:700;background:light-dark(#eef2f6,#14202b)}
 .xt td span{display:block}
 .xt .chk{font-weight:400;color:var(--mute);font-size:13px}
+
+/* rent: deposited tags, yes/no, monthly sheet */
+.dep{font:600 13px Barlow,sans-serif;border-radius:12px;padding:1px 9px}
+.dep.yes{color:light-dark(#1d4f91,#9cc4ff);background:light-dark(#e4eefb,#14294a)}
+.dep.no,.dep.part{color:light-dark(#8a5a00,#ffd765);background:light-dark(#fff3cf,#3d3110)}
+.yn{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.yn button{min-height:50px;border:2px solid var(--line);border-radius:12px;background:var(--bg);color:var(--ink);font:700 19px "Barlow Condensed",sans-serif;cursor:pointer}
+.yn button[aria-pressed=true]{background:var(--sign);border-color:var(--sign);color:#fff}
+#acctbox[hidden]{display:none}
+.acts3{display:flex;flex-direction:column;align-items:flex-end}
+.entries li{grid-template-columns:4.2em minmax(0,1fr) auto}
+.st2{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:15px}
+.st2 th,.st2 td{padding:8px 8px;border-bottom:1px solid var(--line);text-align:right;vertical-align:top}
+.st2 .l{text-align:left}.st2 .c{text-align:center}
+.st2 thead th{background:#13633a;color:#fff;font:700 15px "Barlow Condensed",sans-serif;text-align:right}
+.st2 thead th.l{text-align:left}
+.st2 tfoot td{font-weight:700;border-top:2px solid var(--ink)}
+.st2 b.yes{color:var(--good)}.st2 b.no{color:var(--bad)}.st2 b.part{color:light-dark(#8a5a00,#ffd765)}
+.st2 .ptag{font-size:12px;margin-top:2px}
+@media print{
+  .st2{font-size:10pt}
+  .st2 thead th{background:#fff!important;color:#000!important;border-bottom:2px solid #000}
+  .st2 th,.st2 td{padding:4px 6px;border-bottom:1px solid #999;color:#000}
+  .st2 b{color:#000!important}
+  .dep{background:none!important;color:#000!important;border:1px solid #999}
+  .xwrap{border:0}
+}
+.opt{font-weight:400;color:var(--mute);font-size:14px}
+.acct{font:600 13px Barlow,sans-serif;border-radius:12px;padding:1px 9px;color:var(--ink);background:var(--panel);border:1px solid var(--line)}
+@media print{
+  .st2 td br{display:none}
+  .st2 .ptag{margin-left:6px;padding:0 5px;font-size:8pt}
+  .st2 th,.st2 td{padding:3px 6px}
+}
