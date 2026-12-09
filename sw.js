@@ -1,6 +1,6 @@
 // Offline support: the app's files are cached so it opens with no signal. Data lives in localStorage, not here.
-const V = "atm-v2";
-const FILES = ["./", "index.html", "app.css", "app.js", "manifest.webmanifest",
+const V = "atm-v3";
+const FILES = ["./", "index.html", "app.css", "app.js", "config.js", "vendor/supabase.js", "manifest.webmanifest",
   "fonts/barlow-latin-400-normal.woff2", "fonts/barlow-latin-600-normal.woff2", "fonts/barlow-condensed-latin-700-normal.woff2",
   "icons/icon-192.png", "icons/apple-touch-icon.png"];
 self.addEventListener("install", e => e.waitUntil(caches.open(V).then(c => c.addAll(FILES)).then(() => self.skipWaiting())));

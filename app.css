@@ -84,3 +84,6 @@ input:focus{border-color:var(--sign2)}
 .st.none{background:light-dark(#fde0de,#4a1916);color:var(--bad)}
 .danger-link{background:none;border:0;color:var(--bad);font:600 16px Barlow,sans-serif;text-decoration:underline;min-height:44px;margin-top:14px;cursor:pointer;padding:0}
 .btn.navy.green{background:#13633a}
+.top-row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.sync{font-size:14px;color:#c9d5e0;white-space:nowrap}
+.sync.warn{color:var(--yel)}

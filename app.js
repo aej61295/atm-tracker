@@ -1,48 +1,87 @@
-// ATM Cash Tracker. Everything is saved on this device only (localStorage); nothing is sent anywhere.
-// Money is kept in whole cents so totals never drift.
+// ATM & Rent Tracker.
+// Every change is saved on this phone first, so it works with no signal. When syncing is set up and the family
+// account is signed in, changes are copied to Supabase and to the other phone. Money is kept in whole cents.
 "use strict";
-const KEY = "atm-tracker-v1";
+const KEY = "atm-tracker-v2", OLD_KEY = "atm-tracker-v1";
 const $ = s => document.querySelector(s);
 const main = $("#main");
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const money = c => (c < 0 ? "-$" : "$") + (Math.abs(c) / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const toCents = v => { const n = parseFloat(String(v).replace(/[$,\s]/g, "")); return isFinite(n) ? Math.round(n * 100) : null; };
-const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const pad = n => String(n).padStart(2, "0");
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
-// ---------- data ----------
-function fresh() {
-  return { v: 1, locations: Array.from({ length: 21 }, (_, i) => ({ id: "L" + (i + 1), name: "Location " + (i + 1) })), months: {}, lastBackup: null, rent: freshRent() };
-}
-function freshRent() {
-  return { props: Array.from({ length: 3 }, (_, i) => ({ id: "P" + (i + 1), name: "Property " + (i + 1), rent: null })), months: {} };
-}
+// ---------- data: a flat list of items, each with its own "last changed" time so two phones merge cleanly ----------
+// loc   {name, ord}                         ATM location
+// start {ym, loc, cents}                    balance on the 1st (id "s|YYYY-MM|loc")
+// atm   {ym, loc, type:in|out, cents, day}  cash added / withdrawal
+// prop  {name, rent, ord}                   rental property
+// pay   {ym, prop, cents, day}              rent payment
 let db;
-try { db = JSON.parse(localStorage.getItem(KEY)) || fresh(); } catch (e) { db = fresh(); }
-if (!db.rent) db.rent = freshRent();
+function defaults(items) {
+  // Same ids on every phone and "changed at 0", so any real edit from either phone wins.
+  for (let i = 1; i <= 21; i++) if (!items["L" + i]) items["L" + i] = { k: "loc", name: "Location " + i, ord: i, u: 0 };
+  for (let i = 1; i <= 3; i++) if (!items["P" + i]) items["P" + i] = { k: "prop", name: "Property " + i, rent: null, ord: i, u: 0 };
+  return items;
+}
+// Data saved by the first version of the app (before syncing existed)
+function fromV1(o) {
+  const items = {}, t = Date.now();
+  (o.locations || []).forEach((l, i) => { items[l.id] = { k: "loc", name: l.name, ord: i + 1, u: l.name === "Location " + (i + 1) ? 0 : t }; });
+  for (const [ym, m] of Object.entries(o.months || {})) for (const [loc, r] of Object.entries(m)) {
+    if (r.start !== null && r.start !== undefined) items["s|" + ym + "|" + loc] = { k: "start", ym, loc, cents: r.start, u: t };
+    for (const e of r.entries || []) items[e.id] = { k: "atm", ym, loc, type: e.type, cents: e.cents, day: e.day, at: e.at || t, u: t };
+  }
+  const R = o.rent || { props: [], months: {} };
+  R.props.forEach((p, i) => { items[p.id] = { k: "prop", name: p.name, rent: p.rent, ord: i + 1, u: t }; });
+  for (const [ym, m] of Object.entries(R.months || {})) for (const [prop, L] of Object.entries(m))
+    for (const e of L) items[e.id] = { k: "pay", ym, prop, cents: e.cents, day: e.day, at: e.at || t, u: t };
+  return items;
+}
+function load() {
+  try { const d = JSON.parse(localStorage.getItem(KEY)); if (d && d.items) return d; } catch (e) {}
+  let items = {};
+  try { const o = JSON.parse(localStorage.getItem(OLD_KEY)); if (o && o.locations) items = fromV1(o); } catch (e) {}
+  const dirty = {};
+  for (const [id, it] of Object.entries(items)) if (it.u) dirty[id] = 1;
+  return { items, dirty, lastPull: null, lastBackup: null };
+}
+db = load();
+defaults(db.items);
 function save() {
   try { localStorage.setItem(KEY, JSON.stringify(db)); }
   catch (e) { toast("Could not save! Phone storage may be full. Save a backup now."); }
 }
+save();
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+
+function put(id, obj) {
+  obj.u = Math.max(Date.now(), ((db.items[id] || {}).u || 0) + 1);
+  db.items[id] = obj; db.dirty[id] = 1; save(); Sync.soon();
+}
+function remove(id) { const it = db.items[id]; if (it) put(id, Object.assign({}, it, { del: true })); }
+const live = k => Object.entries(db.items).filter(([, it]) => it.k === k && !it.del).map(([id, it]) => Object.assign({ id }, it));
+const byOrd = (a, b) => (a.ord || 0) - (b.ord || 0) || a.name.localeCompare(b.name);
+const locs = () => live("loc").sort(byOrd);
+const props = () => live("prop").sort(byOrd);
+const nextOrd = list => list.reduce((m, x) => Math.max(m, x.ord || 0), 0) + 1;
+function startOf(ym, loc) { const it = db.items["s|" + ym + "|" + loc]; return it && !it.del && it.cents !== null ? it.cents : null; }
+const byDay = (a, b) => a.day - b.day || (a.at || 0) - (b.at || 0);
+const atmEntries = (ym, loc) => live("atm").filter(e => e.ym === ym && e.loc === loc).sort(byDay);
+const payments = (ym, prop) => live("pay").filter(e => e.ym === ym && e.prop === prop).sort(byDay);
 
 const now = new Date();
 let ym = now.getFullYear() + "-" + pad(now.getMonth() + 1);
 const monthName = k => { const [y, m] = k.split("-"); return MONTHS[m - 1] + " " + y; };
 const daysIn = k => { const [y, m] = k.split("-").map(Number); return new Date(y, m, 0).getDate(); };
-function rec(k, id, create) {
-  const m = db.months[k] || (create ? (db.months[k] = {}) : null);
-  if (!m) return { start: null, entries: [] };
-  return m[id] || (create ? (m[id] = { start: null, entries: [] }) : { start: null, entries: [] });
-}
-function sums(k, id) {
-  const r = rec(k, id);
+const todayIn = k => now.getFullYear() + "-" + pad(now.getMonth() + 1) === k ? now.getDate() : 1;
+function sums(k, loc) {
   let add = 0, out = 0;
-  for (const e of r.entries) e.type === "in" ? (add += e.cents) : (out += e.cents);
-  return { start: r.start, add, out, end: (r.start || 0) + add - out };
+  for (const e of atmEntries(k, loc)) e.type === "in" ? (add += e.cents) : (out += e.cents);
+  const start = startOf(k, loc);
+  return { start, add, out, end: (start || 0) + add - out };
 }
-const locName = id => (db.locations.find(l => l.id === id) || {}).name || id;
 
 // ---------- toast with undo ----------
 let tt, undoFn;
@@ -54,7 +93,7 @@ function toast(msg, undo) {
   clearTimeout(tt);
   tt = setTimeout(() => $("#toast").classList.remove("on"), undo ? 6000 : 3500);
 }
-$("#toast-undo").onclick = () => { if (undoFn) { undoFn(); undoFn = null; save(); render(); } $("#toast").classList.remove("on"); };
+$("#toast-undo").onclick = () => { if (undoFn) { undoFn(); undoFn = null; render(); } $("#toast").classList.remove("on"); };
 
 // ---------- month switcher ----------
 function shiftMonth(d) {
@@ -66,9 +105,92 @@ function shiftMonth(d) {
 $("#prev").onclick = () => shiftMonth(-1);
 $("#next").onclick = () => shiftMonth(1);
 
+// ---------- sync (Supabase, free plan) ----------
+const Sync = (() => {
+  const cfg = window.TRACKER_CONFIG || {};
+  const on = !!(cfg.supabaseUrl && cfg.supabaseKey && window.supabase);
+  const sb = on ? window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseKey, { auth: { persistSession: true, autoRefreshToken: true, storageKey: "atm-tracker-auth" } }) : null;
+  let user = null, state = on ? "starting" : "off", busy = false, again = false, timer, lastOk = null;
+  const S = { on, get user() { return user; }, get state() { return state; }, get lastOk() { return lastOk; } };
+  function show(s) {
+    state = s;
+    const el = $("#sync");
+    const txt = { off: "", starting: "", signedout: "Not syncing", saving: "Syncing…", ok: "✓ Synced", offline: "Offline · saved on phone", error: "Sync problem · saved on phone" }[s];
+    el.textContent = txt; el.className = "sync" + (s === "ok" || s === "saving" ? "" : " warn");
+    if (location.hash.startsWith("#backup") && !typing()) render();
+  }
+  S.soon = () => { if (!on || !user) return; clearTimeout(timer); timer = setTimeout(S.now, 1200); };
+  S.now = async () => {
+    if (!on || !user) return;
+    if (busy) { again = true; return; }
+    if (!navigator.onLine) { show("offline"); return; }
+    busy = true; show("saving");
+    try {
+      // 1. send this phone's changes
+      const ids = Object.keys(db.dirty);
+      for (let i = 0; i < ids.length; i += 400) {
+        const part = ids.slice(i, i + 400).filter(id => db.items[id]);
+        const sent = part.map(id => [id, db.items[id].u]);
+        const rows = part.map(id => ({ id, data: db.items[id], updated_at: db.items[id].u, deleted: !!db.items[id].del }));
+        const { error } = await sb.from("tracker_items").upsert(rows, { onConflict: "owner,id", returning: "minimal" });
+        if (error) throw error;
+        for (const [id, u] of sent) if (db.items[id] && db.items[id].u === u) delete db.dirty[id];
+        save();
+      }
+      // 2. bring in the other phone's changes (a minute of overlap so nothing slips past)
+      let since = db.lastPull ? new Date(new Date(db.lastPull).getTime() - 60000).toISOString() : "1970-01-01T00:00:00Z";
+      let changed = false;
+      for (;;) {
+        const { data, error } = await sb.from("tracker_items").select("id,data,updated_at,server_at").gt("server_at", since).order("server_at").limit(1000);
+        if (error) throw error;
+        for (const r of data) {
+          const mine = db.items[r.id];
+          if (!mine || r.updated_at > (mine.u || 0)) { db.items[r.id] = Object.assign({}, r.data, { u: r.updated_at }); delete db.dirty[r.id]; changed = true; }
+          if (!db.lastPull || r.server_at > db.lastPull) db.lastPull = r.server_at;
+        }
+        if (data.length < 1000) break;
+        since = data[data.length - 1].server_at;
+      }
+      save();
+      lastOk = new Date();
+      show(Object.keys(db.dirty).length ? "saving" : "ok");
+      if (changed && !typing()) render();
+    } catch (e) {
+      console.warn("sync", e);
+      show(navigator.onLine ? "error" : "offline");
+    } finally {
+      busy = false;
+      if (again) { again = false; S.soon(); }
+    }
+  };
+  S.signIn = async (email, pw, create) => {
+    const r = create ? await sb.auth.signUp({ email, password: pw }) : await sb.auth.signInWithPassword({ email, password: pw });
+    if (r.error) return r.error.message;
+    if (!r.data.session) return "Account made. Check that email inbox for a confirmation link, then sign in here.";
+    return null;
+  };
+  S.signOut = async () => { await sb.auth.signOut(); };
+  if (on) {
+    sb.auth.onAuthStateChange((ev, session) => {
+      const was = user; user = session ? session.user : null;
+      if (user && !was) { setTimeout(S.now, 0); } else if (!user) show("signedout");
+      if (!typing()) render();
+    });
+    window.addEventListener("online", () => S.now());
+    window.addEventListener("offline", () => user && show("offline"));
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") S.now(); });
+    setInterval(() => { if (document.visibilityState === "visible") S.now(); }, 30000);
+  }
+  return S;
+})();
+// Don't redraw the screen under someone who is typing
+const typing = () => { const a = document.activeElement; return a && a.tagName === "INPUT" && main.contains(a); };
+
 // ---------- screens ----------
-function backupNag() {
-  const hasData = Object.keys(db.months).length > 0 || Object.keys(db.rent.months).length > 0;
+function banner() {
+  if (Sync.on && Sync.state === "signedout") return `<p class="warn">Sign in on the <a href="#backup">Backup</a> page so this phone and the other phone share the same numbers.</p>`;
+  if (Sync.on) return "";
+  const hasData = Object.values(db.items).some(it => it.u && it.k !== "loc" && it.k !== "prop");
   if (!hasData) return "";
   const days = db.lastBackup ? Math.floor((Date.now() - new Date(db.lastBackup)) / 864e5) : null;
   if (days !== null && days < 7) return "";
@@ -76,8 +198,9 @@ function backupNag() {
 }
 
 function atmHome() {
+  const L = locs();
   let T = { start: 0, add: 0, out: 0, end: 0 }, missing = 0;
-  const items = db.locations.map(l => {
+  const items = L.map(l => {
     const s = sums(ym, l.id);
     if (s.start === null) missing++;
     T.start += s.start || 0; T.add += s.add; T.out += s.out; T.end += s.end;
@@ -86,31 +209,30 @@ function atmHome() {
       <span class="s">${s.start === null ? `<span class="miss">1st balance not entered</span>` : `<span>1st: ${money(s.start)}</span>`}
       <span class="in">Added ${money(s.add)}</span><span class="out">Withdrawn ${money(s.out)}</span></span></a></li>`;
   }).join("");
-  main.innerHTML = `${backupNag()}<span class="tag atm">ATM machines</span>
+  main.innerHTML = `${banner()}<span class="tag atm">ATM machines</span>
     <div class="board" aria-label="All locations, ${monthName(ym)}">
       <div><div class="k">Balance on the 1st</div><div class="v">${money(T.start)}</div></div>
       <div><div class="k">Balance now</div><div class="v y">${money(T.end)}</div></div>
       <div><div class="k">Cash added</div><div class="v">${money(T.add)}</div></div>
       <div><div class="k">Withdrawn</div><div class="v">${money(T.out)}</div></div>
     </div>
-    <p class="note">All ${db.locations.length} locations. ${missing ? `${missing} still need the 1st-of-month balance.` : "Every 1st-of-month balance is in."} Tap a location to add money in or out.</p>
+    <p class="note">All ${L.length} locations. ${missing ? `${missing} still need the 1st-of-month balance.` : "Every 1st-of-month balance is in."} Tap a location to add money in or out.</p>
     <ul class="locs">${items}</ul>
     <button class="btn ghost" id="addloc" type="button">+ Add another location</button>`;
   $("#addloc").onclick = () => {
     const id = "L" + uid();
-    db.locations.push({ id, name: "Location " + (db.locations.length + 1) });
-    save(); location.hash = "#atm/" + id;
+    put(id, { k: "loc", name: "Location " + (L.length + 1), ord: nextOrd(L) });
+    location.hash = "#atm/" + id;
   };
 }
 
 let entryType = "in";
 function locPage(id) {
-  const l = db.locations.find(x => x.id === id);
+  const l = locs().find(x => x.id === id);
   if (!l) { location.hash = "#atm"; return; }
-  const r = rec(ym, id), s = sums(ym, id);
-  const today = now.getFullYear() + "-" + pad(now.getMonth() + 1) === ym ? now.getDate() : 1;
-  const list = [...r.entries].sort((a, b) => a.day - b.day || a.at - b.at).map(e =>
-    `<li><span class="d">${MONTHS[ym.slice(5) - 1].slice(0, 3)} ${e.day}</span>
+  const s = sums(ym, id), mon = MONTHS[ym.slice(5) - 1];
+  const list = atmEntries(ym, id).map(e =>
+    `<li><span class="d">${mon.slice(0, 3)} ${e.day}</span>
       <span class="a ${e.type}">${e.type === "in" ? "+" : "−"}${money(e.cents)}</span>
       <button type="button" data-del="${esc(e.id)}" aria-label="Delete ${money(e.cents)} on day ${e.day}">Delete</button></li>`).join("");
   main.innerHTML = `<a class="back" href="#atm">‹ All ATM locations</a>
@@ -122,7 +244,7 @@ function locPage(id) {
       <div><div class="k">Withdrawn</div><div class="v">${money(s.out)}</div></div>
     </div>
 
-    <h3>Balance on ${MONTHS[ym.slice(5) - 1]} 1st</h3>
+    <h3>Balance on ${mon} 1st</h3>
     <form id="fstart"><div class="money"><input id="start" inputmode="decimal" autocomplete="off" placeholder="0.00" aria-label="Balance on the 1st" value="${s.start === null ? "" : (s.start / 100).toFixed(2)}"></div>
     <button class="btn navy" type="submit">Save 1st-of-month balance</button></form>
 
@@ -134,7 +256,7 @@ function locPage(id) {
       </div>
       <div class="two">
         <div><label for="amt">Amount</label><div class="money"><input id="amt" inputmode="decimal" autocomplete="off" placeholder="0.00" required></div></div>
-        <div><label for="day">Day of month</label><input id="day" type="number" inputmode="numeric" min="1" max="${daysIn(ym)}" value="${today}" required></div>
+        <div><label for="day">Day of month</label><input id="day" type="number" inputmode="numeric" min="1" max="${daysIn(ym)}" value="${todayIn(ym)}" required></div>
       </div>
       <button class="btn" type="submit">Save</button>
     </form>
@@ -150,7 +272,8 @@ function locPage(id) {
     ev.preventDefault();
     const v = $("#start").value.trim(), c = v === "" ? null : toCents(v);
     if (v !== "" && (c === null || c < 0)) { toast("Type a number, like 5000"); return; }
-    rec(ym, id, true).start = c; save(); render(); toast(c === null ? "1st balance cleared" : "1st balance saved: " + money(c));
+    put("s|" + ym + "|" + id, { k: "start", ym, loc: id, cents: c });
+    document.activeElement.blur(); render(); toast(c === null ? "1st balance cleared" : "1st balance saved: " + money(c));
   };
   main.querySelectorAll("[data-type]").forEach(b => b.onclick = () => {
     entryType = b.dataset.type;
@@ -161,28 +284,27 @@ function locPage(id) {
     const c = toCents($("#amt").value), day = parseInt($("#day").value, 10);
     if (!c || c <= 0) { toast("Type an amount, like 2000"); return; }
     if (!(day >= 1 && day <= daysIn(ym))) { toast("Pick a day from 1 to " + daysIn(ym)); return; }
-    const e = { id: uid(), type: entryType, cents: c, day, at: Date.now() };
-    const R = rec(ym, id, true); R.entries.push(e); save(); render();
-    toast((e.type === "in" ? "Added " : "Withdrawal ") + money(c) + " saved", () => { R.entries = R.entries.filter(x => x.id !== e.id); });
+    const eid = uid(), type = entryType;
+    put(eid, { k: "atm", ym, loc: id, type, cents: c, day, at: Date.now() });
+    document.activeElement.blur(); render();
+    toast((type === "in" ? "Added " : "Withdrawal ") + money(c) + " saved", () => remove(eid));
   };
   main.querySelectorAll("[data-del]").forEach(b => b.onclick = () => {
-    const R = rec(ym, id, true), i = R.entries.findIndex(x => x.id === b.dataset.del);
-    if (i < 0) return;
-    const [gone] = R.entries.splice(i, 1); save(); render();
-    toast("Deleted " + money(gone.cents), () => { R.entries.push(gone); });
+    const eid = b.dataset.del, gone = db.items[eid];
+    remove(eid); render();
+    toast("Deleted " + money(gone.cents), () => put(eid, Object.assign({}, gone, { del: false })));
   });
   $("#fname").onsubmit = ev => {
     ev.preventDefault();
-    const n = $("#name").value.trim();
-    if (!n) return;
-    l.name = n; save(); render(); toast("Name saved");
+    const n = $("#name").value.trim(); if (!n) return;
+    const { id: _, ...it } = l; put(id, Object.assign(it, { name: n }));
+    document.activeElement.blur(); render(); toast("Name saved");
   };
 }
 
 // ---------- rent ----------
-const pays = (k, id) => ((db.rent.months[k] || {})[id] || []);
 function rentSums(k, p) {
-  const got = pays(k, p.id).reduce((a, e) => a + e.cents, 0);
+  const got = payments(k, p.id).reduce((a, e) => a + e.cents, 0);
   const due = p.rent;
   const status = due ? (got >= due ? "paid" : got > 0 ? "part" : "none") : (got > 0 ? "paid" : "none");
   return { got, due, status, left: due ? Math.max(0, due - got) : 0 };
@@ -190,38 +312,37 @@ function rentSums(k, p) {
 const stLabel = s => s.status === "paid" ? "Paid" : s.status === "part" ? "Owes " + money(s.left) : "Not paid";
 
 function rentHome() {
+  const P = props();
   let due = 0, got = 0, paid = 0;
-  const items = db.rent.props.map(p => {
+  const items = P.map(p => {
     const s = rentSums(ym, p);
     due += s.due || 0; got += s.got; if (s.status === "paid") paid++;
     return `<li><a class="loc" href="#rent/${esc(p.id)}">
       <span class="n"><span>${esc(p.name)}</span><span class="st ${s.status}">${stLabel(s)}</span></span>
       <span class="s"><span>Rent ${s.due ? money(s.due) : "not set"}</span><span class="in">Received ${money(s.got)}</span></span></a></li>`;
   }).join("");
-  main.innerHTML = `<div class="rentpage">${backupNag()}<span class="tag rent">Rent</span>
+  main.innerHTML = `<div class="rentpage">${banner()}<span class="tag rent">Rent</span>
     <div class="board rent" aria-label="All properties, ${monthName(ym)}">
       <div><div class="k">Rent due this month</div><div class="v">${money(due)}</div></div>
       <div><div class="k">Received</div><div class="v y">${money(got)}</div></div>
       <div><div class="k">Still owed</div><div class="v">${money(Math.max(0, due - got))}</div></div>
-      <div><div class="k">Paid in full</div><div class="v">${paid} of ${db.rent.props.length}</div></div>
+      <div><div class="k">Paid in full</div><div class="v">${paid} of ${P.length}</div></div>
     </div>
     <p class="note">Tap a property to record a rent payment, set its monthly rent, or rename it.</p>
     <ul class="locs">${items}</ul>
     <button class="btn ghost" id="addprop" type="button">+ Add a property</button></div>`;
   $("#addprop").onclick = () => {
     const id = "P" + uid();
-    db.rent.props.push({ id, name: "Property " + (db.rent.props.length + 1), rent: null });
-    save(); location.hash = "#rent/" + id;
+    put(id, { k: "prop", name: "Property " + (P.length + 1), rent: null, ord: nextOrd(P) });
+    location.hash = "#rent/" + id;
   };
 }
 
 function propPage(id) {
-  const p = db.rent.props.find(x => x.id === id);
+  const p = props().find(x => x.id === id);
   if (!p) { location.hash = "#rent"; return; }
-  const s = rentSums(ym, p);
-  const today = now.getFullYear() + "-" + pad(now.getMonth() + 1) === ym ? now.getDate() : 1;
-  const mon = MONTHS[ym.slice(5) - 1];
-  const list = [...pays(ym, id)].sort((a, b) => a.day - b.day || a.at - b.at).map(e =>
+  const s = rentSums(ym, p), mon = MONTHS[ym.slice(5) - 1];
+  const list = payments(ym, id).map(e =>
     `<li><span class="d">${mon.slice(0, 3)} ${e.day}</span><span class="a in">+${money(e.cents)}</span>
       <button type="button" data-del="${esc(e.id)}" aria-label="Delete ${money(e.cents)} on day ${e.day}">Delete</button></li>`).join("");
   main.innerHTML = `<div class="rentpage"><a class="back" href="#rent">‹ All properties</a>
@@ -236,7 +357,7 @@ function propPage(id) {
     <form id="fpay">
       <div class="two">
         <div><label for="amt">Amount</label><div class="money"><input id="amt" inputmode="decimal" autocomplete="off" placeholder="0.00" value="${s.left ? (s.left / 100).toFixed(2) : ""}" required></div></div>
-        <div><label for="day">Day paid</label><input id="day" type="number" inputmode="numeric" min="1" max="${daysIn(ym)}" value="${today}" required></div>
+        <div><label for="day">Day paid</label><input id="day" type="number" inputmode="numeric" min="1" max="${daysIn(ym)}" value="${todayIn(ym)}" required></div>
       </div>
       <button class="btn navy" type="submit">Save payment for ${mon}</button>
     </form>
@@ -253,85 +374,72 @@ function propPage(id) {
     <button class="btn ghost" type="submit">Save name</button></form>
     <button class="danger-link" id="rm" type="button">Remove this property</button></div>`;
 
+  const { id: _, ...base } = p;
   $("#fpay").onsubmit = ev => {
     ev.preventDefault();
     const c = toCents($("#amt").value), day = parseInt($("#day").value, 10);
     if (!c || c <= 0) { toast("Type an amount, like 1500"); return; }
     if (!(day >= 1 && day <= daysIn(ym))) { toast("Pick a day from 1 to " + daysIn(ym)); return; }
-    const m = db.rent.months[ym] || (db.rent.months[ym] = {}), L = m[id] || (m[id] = []);
-    const e = { id: uid(), cents: c, day, at: Date.now() };
-    L.push(e); save(); render();
-    toast("Payment of " + money(c) + " saved", () => { m[id] = m[id].filter(x => x.id !== e.id); });
+    const eid = uid();
+    put(eid, { k: "pay", ym, prop: id, cents: c, day, at: Date.now() });
+    document.activeElement.blur(); render();
+    toast("Payment of " + money(c) + " saved", () => remove(eid));
   };
   main.querySelectorAll("[data-del]").forEach(b => b.onclick = () => {
-    const L = db.rent.months[ym][id], i = L.findIndex(x => x.id === b.dataset.del);
-    if (i < 0) return;
-    const [gone] = L.splice(i, 1); save(); render();
-    toast("Deleted " + money(gone.cents), () => { db.rent.months[ym][id].push(gone); });
+    const eid = b.dataset.del, gone = db.items[eid];
+    remove(eid); render();
+    toast("Deleted " + money(gone.cents), () => put(eid, Object.assign({}, gone, { del: false })));
   });
   $("#frent").onsubmit = ev => {
     ev.preventDefault();
     const v = $("#rent").value.trim(), c = v === "" ? null : toCents(v);
     if (v !== "" && (c === null || c < 0)) { toast("Type a number, like 1500"); return; }
-    p.rent = c; save(); render(); toast("Rent amount saved");
+    put(id, Object.assign({}, base, { rent: c })); document.activeElement.blur(); render(); toast("Rent amount saved");
   };
   $("#fname").onsubmit = ev => {
     ev.preventDefault();
     const n = $("#name").value.trim(); if (!n) return;
-    p.name = n; save(); render(); toast("Name saved");
+    put(id, Object.assign({}, base, { name: n })); document.activeElement.blur(); render(); toast("Name saved");
   };
   $("#rm").onclick = () => {
-    const i = db.rent.props.indexOf(p);
-    db.rent.props.splice(i, 1); save(); location.hash = "#rent";
-    toast(p.name + " removed", () => { db.rent.props.splice(i, 0, p); });
+    remove(id); location.hash = "#rent";
+    toast(p.name + " removed", () => put(id, Object.assign({}, base, { del: false })));
   };
 }
 
-// ---------- backup ----------
+// ---------- spreadsheets and backup ----------
 function csvCell(v) { v = String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
 function csv(rows) { return rows.map(r => r.map(csvCell).join(",")).join("\r\n"); }
 const plain = c => (c / 100).toFixed(2);
+const mdy = (k, d) => { const [y, m] = k.split("-"); return `${m}/${pad(d)}/${y}`; };
 
 function monthCsv(k) {
-  const rows = [["Location", "Balance on 1st", "Cash added", "Withdrawn", "Balance now"]];
-  let T = [0, 0, 0, 0];
-  for (const l of db.locations) {
+  const rows = [["Location", "Balance on 1st", "Cash added", "Withdrawn", "Balance now"]], T = [0, 0, 0, 0];
+  for (const l of locs()) {
     const s = sums(k, l.id);
     rows.push([l.name, s.start === null ? "" : plain(s.start), plain(s.add), plain(s.out), plain(s.end)]);
     T[0] += s.start || 0; T[1] += s.add; T[2] += s.out; T[3] += s.end;
   }
-  rows.push(["ALL LOCATIONS", ...T.map(plain)]);
-  rows.push([]);
-  rows.push(["Date", "Location", "Type", "Amount"]);
-  const [y, m] = k.split("-");
-  for (const l of db.locations) for (const e of [...rec(k, l.id).entries].sort((a, b) => a.day - b.day))
-    rows.push([`${m}/${pad(e.day)}/${y}`, l.name, e.type === "in" ? "Cash added" : "Withdrawal", plain(e.cents)]);
+  rows.push(["ALL LOCATIONS", ...T.map(plain)], [], ["Date", "Location", "Type", "Amount"]);
+  for (const l of locs()) for (const e of atmEntries(k, l.id)) rows.push([mdy(k, e.day), l.name, e.type === "in" ? "Cash added" : "Withdrawal", plain(e.cents)]);
   return csv(rows);
 }
 function rentCsv(k) {
   const rows = [["Property", "Monthly rent", "Received", "Still owed", "Status"]];
-  for (const p of db.rent.props) { const s = rentSums(k, p); rows.push([p.name, s.due ? plain(s.due) : "", plain(s.got), plain(s.left), stLabel(s)]); }
-  rows.push([]); rows.push(["Date", "Property", "Amount"]);
-  const [y, m] = k.split("-");
-  for (const p of db.rent.props) for (const e of [...pays(k, p.id)].sort((a, b) => a.day - b.day)) rows.push([`${m}/${pad(e.day)}/${y}`, p.name, plain(e.cents)]);
+  for (const p of props()) { const s = rentSums(k, p); rows.push([p.name, s.due ? plain(s.due) : "", plain(s.got), plain(s.left), stLabel(s)]); }
+  rows.push([], ["Date", "Property", "Amount"]);
+  for (const p of props()) for (const e of payments(k, p.id)) rows.push([mdy(k, e.day), p.name, plain(e.cents)]);
   return csv(rows);
 }
 function allCsv() {
-  const rows = [["Month", "Date", "Location", "Type", "Amount"]];
-  for (const k of Object.keys(db.months).sort()) {
-    const [y, m] = k.split("-");
-    for (const l of db.locations) {
-      const r = rec(k, l.id);
-      if (r.start !== null) rows.push([monthName(k), `${m}/01/${y}`, l.name, "ATM balance on 1st", plain(r.start)]);
-      for (const e of [...r.entries].sort((a, b) => a.day - b.day))
-        rows.push([monthName(k), `${m}/${pad(e.day)}/${y}`, l.name, e.type === "in" ? "ATM cash added" : "ATM withdrawal", plain(e.cents)]);
-    }
-  }
-  for (const k of Object.keys(db.rent.months).sort()) {
-    const [y, m] = k.split("-");
-    for (const p of db.rent.props) for (const e of [...pays(k, p.id)].sort((a, b) => a.day - b.day))
-      rows.push([monthName(k), `${m}/${pad(e.day)}/${y}`, p.name, "Rent payment", plain(e.cents)]);
-  }
+  const rows = [["Month", "Date", "Name", "Type", "Amount"]];
+  const L = new Map(locs().map(l => [l.id, l.name])), P = new Map(props().map(p => [p.id, p.name]));
+  const all = [];
+  for (const it of live("start")) if (L.has(it.loc) && it.cents !== null) all.push([it.ym, 1, 0, L.get(it.loc), "ATM balance on 1st", it.cents]);
+  for (const e of live("atm")) if (L.has(e.loc)) all.push([e.ym, e.day, e.at || 0, L.get(e.loc), e.type === "in" ? "ATM cash added" : "ATM withdrawal", e.cents]);
+  for (const e of live("pay")) if (P.has(e.prop)) all.push([e.ym, e.day, e.at || 0, P.get(e.prop), "Rent payment", e.cents]);
+  all.sort((a, b) => a[0].localeCompare(b[0]) || a[1] - b[1] || a[2] - b[2]);
+  for (const [k, d, , n, t, c] of all) rows.push([monthName(k), mdy(k, d), n, t, plain(c)]);
   return csv(rows);
 }
 // Share sheet on phones (save to Files, email it to yourself); plain download elsewhere.
@@ -349,44 +457,79 @@ async function giveFile(name, text, type) {
 }
 const stamp = () => { const d = new Date(); return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()); };
 
+function syncSection() {
+  if (!Sync.on) return `<h3>Sync between phones</h3><p class="note">Syncing isn't turned on yet. Until it is, numbers stay only on this phone.</p>`;
+  if (!Sync.user) return `<h3>Sync between phones</h3>
+    <p>Sign in once on each phone with the <b>same</b> family email and password. After that it stays signed in, and both phones show the same numbers.</p>
+    <form id="fsign">
+      <label for="em">Family email</label><input id="em" type="email" autocomplete="username" required>
+      <label for="pw">Password</label><input id="pw" type="password" autocomplete="current-password" minlength="6" required>
+      <button class="btn navy" type="submit">Sign in</button>
+      <button class="btn ghost" id="mk" type="button">First time? Create the family account</button>
+      <p class="note" id="sm" aria-live="polite"></p>
+    </form>`;
+  const last = Sync.lastOk ? Sync.lastOk.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }) : "not yet";
+  return `<h3>Sync between phones</h3>
+    <p>${Sync.state === "ok" ? "✓ Synced." : Sync.state === "offline" ? "No signal right now. Changes are saved on this phone and will sync later." : Sync.state === "error" ? "Couldn't reach the sync server. Changes are saved on this phone and will sync later." : "Syncing…"} Last synced: <b>${esc(last)}</b></p>
+    <p class="note">Signed in as ${esc(Sync.user.email || "")}</p>
+    <button class="btn navy" id="sn" type="button">Sync now</button>
+    <button class="danger-link" id="so" type="button">Sign out of this phone</button>`;
+}
+
 function backupPage() {
   const last = db.lastBackup ? new Date(db.lastBackup).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" }) : "never";
-  main.innerHTML = `<h2>Backup</h2>
-    <p>Everything is saved on this phone only. Save a backup file every week or so and keep it somewhere safe, like email it to yourself or save it to Google Drive or iCloud.</p>
-    <p class="note">Last backup: <b>${esc(last)}</b></p>
+  main.innerHTML = `<h2>Sync &amp; backup</h2>
+    ${syncSection()}
+    <h3>Backup file</h3>
+    <p class="note">${Sync.on && Sync.user ? "Your numbers are also kept online, but a backup file now and then is extra safety." : "Save a backup file every week or so and keep it somewhere safe, like emailing it to yourself."} Last backup: <b>${esc(last)}</b></p>
     <button class="btn" id="bk" type="button">Save backup file</button>
-    <p class="note">This is the file you use to put everything back on a new phone.</p>
 
     <h3>Spreadsheets (open in Excel or Google Sheets)</h3>
     <button class="btn navy" id="cm" type="button">ATMs: ${monthName(ym)}</button>
     <button class="btn navy green" id="cr" type="button">Rent: ${monthName(ym)}</button>
-    <button class="btn navy" id="ca" type="button">Every month, every entry</button>
+    <button class="btn ghost" id="ca" type="button">Everything, every month</button>
 
     <h3>Restore from a backup</h3>
-    <p class="note">Replaces what is on this phone with the backup file. Use this on a new phone.</p>
+    <p class="note">Replaces everything with what is in the backup file${Sync.user ? ", on both phones" : ""}.</p>
     <label class="btn ghost" for="rf">Choose backup file…</label>
     <input id="rf" type="file" accept=".json,application/json" hidden>
+    <p class="note">Tip: always open the tracker from its home screen icon. It works with no signal.</p>`;
 
-    <h3>Tips</h3>
-    <p class="note">Always open the tracker from its home screen icon so it uses the same saved data. Works with no signal.</p>
-    <p class="note">Each phone keeps its own copy. To move everything to another phone, save a backup here, send the file to that phone, and use "Choose backup file" there.</p>`;
+  const f = $("#fsign");
+  if (f) {
+    const go = async create => {
+      if (!f.reportValidity()) return;
+      $("#sm").textContent = create ? "Creating…" : "Signing in…";
+      const err = await Sync.signIn($("#em").value.trim(), $("#pw").value, create);
+      if ($("#sm")) $("#sm").textContent = err ? (/invalid login/i.test(err) ? "That email or password doesn't match. Try again." : err) : "";
+      if (!err) { document.activeElement.blur(); render(); }
+    };
+    f.onsubmit = ev => { ev.preventDefault(); go(false); };
+    $("#mk").onclick = () => go(true);
+  }
+  if ($("#sn")) $("#sn").onclick = () => Sync.now();
+  if ($("#so")) $("#so").onclick = () => { if (confirm("Sign out? This phone keeps its numbers but stops syncing until you sign in again.")) Sync.signOut(); };
+
   $("#bk").onclick = async () => {
-    if (await giveFile(`atm-backup-${stamp()}.json`, JSON.stringify(db), "application/json")) {
+    if (await giveFile(`tracker-backup-${stamp()}.json`, JSON.stringify({ app: "atm-rent-tracker", v: 2, items: db.items }), "application/json")) {
       db.lastBackup = new Date().toISOString(); save(); render(); toast("Backup saved");
     }
   };
   $("#cm").onclick = () => giveFile(`atm-${ym}.csv`, monthCsv(ym), "text/csv");
   $("#cr").onclick = () => giveFile(`rent-${ym}.csv`, rentCsv(ym), "text/csv");
-  $("#ca").onclick = () => giveFile(`atm-all-${stamp()}.csv`, allCsv(), "text/csv");
+  $("#ca").onclick = () => giveFile(`tracker-all-${stamp()}.csv`, allCsv(), "text/csv");
   $("#rf").onchange = async ev => {
-    const f = ev.target.files[0]; if (!f) return;
+    const file = ev.target.files[0]; if (!file) return;
     try {
-      const d = JSON.parse(await f.text());
-      if (!d || !Array.isArray(d.locations) || typeof d.months !== "object") throw 0;
-      if (!confirm(`Replace everything on this phone with the backup "${f.name}"?`)) return;
-      const before = db; db = d; if (!db.rent) db.rent = freshRent(); save(); render();
-      toast("Backup restored", () => { db = before; });
-    } catch (e) { toast("That file isn't an ATM tracker backup"); }
+      const d = JSON.parse(await file.text());
+      const items = d && d.items ? d.items : d && d.locations ? fromV1(d) : null;
+      if (!items) throw 0;
+      if (!confirm(`Replace everything with the backup "${file.name}"?`)) return;
+      defaults(items);
+      for (const id of Object.keys(db.items)) if (!items[id] && !db.items[id].del) remove(id);
+      for (const [id, it] of Object.entries(items)) put(id, Object.assign({}, it));
+      render(); toast("Backup restored");
+    } catch (e) { toast("That file isn't a tracker backup"); }
   };
 }
 
