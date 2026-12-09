@@ -424,6 +424,118 @@ function propPage(id) {
   };
 }
 
+// ---------- reports: any date range, all ATM locations or one ----------
+const iso = d => d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+const parseIso = v => { const [y, m, d] = v.split("-").map(Number); return new Date(y, m - 1, d); };
+const nice = v => parseIso(v).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+const niceDay = v => parseIso(v).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
+const rep = { preset: "month", from: "", to: "", loc: "all" };
+function setPreset(p, base) {
+  const d = base || new Date();
+  rep.preset = p;
+  if (p === "day") rep.from = rep.to = iso(d);
+  if (p === "week") { const s = new Date(d); s.setDate(d.getDate() - d.getDay()); const e = new Date(s); e.setDate(s.getDate() + 6); rep.from = iso(s); rep.to = iso(e); }
+  if (p === "month") { rep.from = iso(new Date(d.getFullYear(), d.getMonth(), 1)); rep.to = iso(new Date(d.getFullYear(), d.getMonth() + 1, 0)); }
+}
+setPreset("month");
+function shiftRange(dir) {
+  const f = parseIso(rep.from), t = parseIso(rep.to);
+  if (rep.preset === "month") { setPreset("month", new Date(f.getFullYear(), f.getMonth() + dir, 1)); return; }
+  const n = Math.round((t - f) / 864e5) + 1;
+  f.setDate(f.getDate() + dir * n); t.setDate(t.getDate() + dir * n);
+  rep.from = iso(f); rep.to = iso(t);
+}
+function reportData() {
+  const L = locs().filter(l => rep.loc === "all" || l.id === rep.loc), names = new Map(L.map(l => [l.id, l.name]));
+  const dateOf = (k, day) => k + "-" + pad(day);
+  const entries = live("atm").filter(e => names.has(e.loc)).map(e => Object.assign({ date: dateOf(e.ym, e.day) }, e))
+    .filter(e => e.date >= rep.from && e.date <= rep.to).sort((a, b) => a.date.localeCompare(b.date) || (a.at || 0) - (b.at || 0));
+  // balance on the 1st for each month whose 1st falls inside the range
+  const firsts = [];
+  for (let d = parseIso(rep.from); iso(d) <= rep.to; d = new Date(d.getFullYear(), d.getMonth() + 1, 1)) {
+    if (d.getDate() !== 1) continue;
+    const k = d.getFullYear() + "-" + pad(d.getMonth() + 1);
+    let total = 0, have = 0;
+    for (const l of L) { const v = startOf(k, l.id); if (v !== null) { total += v; have++; } }
+    firsts.push({ k, total, have });
+  }
+  const days = new Map(), per = new Map(L.map(l => [l.id, { add: 0, out: 0 }]));
+  let add = 0, out = 0;
+  for (const e of entries) {
+    const d = days.get(e.date) || { add: 0, out: 0, list: [] };
+    if (e.type === "in") { d.add += e.cents; add += e.cents; per.get(e.loc).add += e.cents; }
+    else { d.out += e.cents; out += e.cents; per.get(e.loc).out += e.cents; }
+    d.list.push(e); days.set(e.date, d);
+  }
+  return { L, names, entries, firsts, days, per, add, out };
+}
+function reportsPage() {
+  const L = locs(), R = reportData(), one = rep.loc !== "all";
+  const who = one ? (R.L[0] || {}).name || "" : "All locations";
+  const when = rep.from === rep.to ? nice(rep.from) : nice(rep.from) + " – " + nice(rep.to);
+  const firstsHtml = R.firsts.map(f => `<div class="wide"><div class="k">Balance on ${MONTHS[f.k.slice(5) - 1]} 1st${one ? "" : ` (${f.have} of ${R.L.length} entered)`}</div><div class="v">${money(f.total)}</div></div>`).join("");
+  main.innerHTML = `<span class="tag atm">ATM reports</span><h2>Reports</h2>
+    <div class="noprint">
+      <div class="presets" role="group" aria-label="Report period">
+        ${[["day", "Day"], ["week", "Week"], ["month", "Month"], ["custom", "Pick dates"]].map(([k, t]) => `<button type="button" data-p="${k}" aria-pressed="${rep.preset === k}">${t}</button>`).join("")}
+      </div>
+      <div class="range">
+        <button type="button" id="rprev" aria-label="Earlier">‹</button>
+        <div><label for="rf1">From</label><input type="date" id="rf1" value="${rep.from}"></div>
+        <div><label for="rf2">To</label><input type="date" id="rf2" value="${rep.to}"></div>
+        <button type="button" id="rnext" aria-label="Later">›</button>
+      </div>
+      <label for="rloc">Location</label>
+      <select id="rloc"><option value="all">All locations together</option>${L.map(l => `<option value="${esc(l.id)}"${l.id === rep.loc ? " selected" : ""}>${esc(l.name)}</option>`).join("")}</select>
+    </div>
+    <p class="rtitle">${esc(who)} · ${esc(when)}</p>
+    <div class="board">
+      ${firstsHtml}
+      <div><div class="k">Cash added</div><div class="v y">${money(R.add)}</div></div>
+      <div><div class="k">Withdrawal from bank</div><div class="v">${money(R.out)}</div></div>
+    </div>
+
+    <h3>Day by day</h3>
+    ${R.days.size ? `<table class="t"><thead><tr><th>Day</th><th>Cash added</th><th>Withdrawal from bank</th></tr></thead><tbody>
+      ${[...R.days.entries()].map(([d, x]) => `<tr><td>${niceDay(d)}${one ? "" : `<br><span class="note">${x.list.map(e => esc(R.names.get(e.loc))).filter((v, i, a) => a.indexOf(v) === i).join(", ")}</span>`}</td><td class="in">${x.add ? money(x.add) : ""}</td><td class="out">${x.out ? money(x.out) : ""}</td></tr>`).join("")}
+      </tbody><tfoot><tr><td>Total</td><td>${money(R.add)}</td><td>${money(R.out)}</td></tr></tfoot></table>`
+      : `<p class="note">Nothing was added or withdrawn in these dates.</p>`}
+
+    ${one ? "" : `<h3>By location</h3>
+    <table class="t"><thead><tr><th>Location</th><th>Cash added</th><th>Withdrawal from bank</th></tr></thead><tbody>
+      ${R.L.map(l => { const x = R.per.get(l.id); return `<tr><td>${esc(l.name)}</td><td>${x.add ? money(x.add) : "—"}</td><td>${x.out ? money(x.out) : "—"}</td></tr>`; }).join("")}
+    </tbody><tfoot><tr><td>Total</td><td>${money(R.add)}</td><td>${money(R.out)}</td></tr></tfoot></table>`}
+
+    <div class="acts2 noprint">
+      <button class="btn navy" id="rcsv" type="button">Spreadsheet</button>
+      <button class="btn ghost" id="rprint" type="button">Print / PDF</button>
+    </div>`;
+
+  main.querySelectorAll("[data-p]").forEach(b => b.onclick = () => {
+    if (b.dataset.p === "custom") { rep.preset = "custom"; render(); $("#rf1").focus(); return; }
+    setPreset(b.dataset.p); render();
+  });
+  const dates = () => {
+    let f = $("#rf1").value, t = $("#rf2").value;
+    if (!f || !t) return;
+    if (f > t) [f, t] = [t, f];
+    rep.from = f; rep.to = t; rep.preset = f === t ? "day" : "custom"; render();
+  };
+  $("#rf1").onchange = dates; $("#rf2").onchange = dates;
+  $("#rprev").onclick = () => { shiftRange(-1); render(); };
+  $("#rnext").onclick = () => { shiftRange(1); render(); };
+  $("#rloc").onchange = ev => { rep.loc = ev.target.value; render(); };
+  $("#rprint").onclick = () => window.print();
+  $("#rcsv").onclick = () => {
+    const rows = [["ATM report", who, when], []];
+    for (const f of R.firsts) rows.push(["Balance on " + MONTHS[f.k.slice(5) - 1] + " 1st", "", plain(f.total)]);
+    rows.push(["Cash added", "", plain(R.add)], ["Withdrawal from bank", "", plain(R.out)], [], ["Date", "Location", "Type", "Amount"]);
+    for (const e of R.entries) rows.push([mdy(e.ym, e.day), R.names.get(e.loc), e.type === "in" ? "Cash added" : "Withdrawal from bank", plain(e.cents)]);
+    if (!one) { rows.push([], ["Location", "Cash added", "Withdrawal from bank"]); for (const l of R.L) { const x = R.per.get(l.id); rows.push([l.name, plain(x.add), plain(x.out)]); } }
+    giveFile(`atm-report-${rep.from}_to_${rep.to}.csv`, csv(rows), "text/csv");
+  };
+}
+
 // ---------- spreadsheets and backup ----------
 function csvCell(v) { v = String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
 function csv(rows) { return rows.map(r => r.map(csvCell).join(",")).join("\r\n"); }
@@ -556,12 +668,14 @@ function render() {
   let h = location.hash.slice(1) || "atm";
   if (h === "home") h = "atm";
   if (h.startsWith("loc/")) h = "atm/" + h.slice(4);
-  const tab = h.split("/")[0] === "rent" ? "rent" : h === "backup" ? "backup" : "atm";
+  const tab = h.split("/")[0] === "rent" ? "rent" : h === "backup" ? "backup" : h === "reports" ? "reports" : "atm";
+  document.body.classList.toggle("no-month", tab === "reports");
   document.querySelectorAll(".tabs a").forEach(a => a.dataset.t === tab ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
   if (h.startsWith("atm/")) locPage(h.slice(4));
   else if (h.startsWith("rent/")) propPage(h.slice(5));
   else if (tab === "rent") rentHome();
   else if (tab === "backup") backupPage();
+  else if (tab === "reports") reportsPage();
   else atmHome();
 }
 let lastHash = location.hash;
