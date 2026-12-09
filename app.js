@@ -254,7 +254,7 @@ function locPage(id) {
   const s = sums(ym, id), mon = MONTHS[ym.slice(5) - 1];
   const list = atmEntries(ym, id).map(e =>
     `<li><span class="d">${mon.slice(0, 3)} ${e.day}</span>
-      <span class="a ${e.type}">${e.type === "in" ? "+" : "−"}${money(e.cents)}${e.by ? `<span class="by">${esc(e.by)}</span>` : ""}</span>
+      <span class="a ${e.type}">${e.type === "in" ? "+" : "−"}${money(e.cents)}${e.by ? `<span class="by p-${esc(e.by.toLowerCase())}">${esc(e.by)}</span>` : ""}</span>
       <button type="button" data-del="${esc(e.id)}" aria-label="Delete ${money(e.cents)} on day ${e.day}">Delete</button></li>`).join("");
   main.innerHTML = `<a class="back" href="#atm">‹ All ATM locations</a>
     <span class="tag atm">ATM</span><h2>${esc(l.name)}</h2>
@@ -274,8 +274,8 @@ function locPage(id) {
         <button type="button" class="i" data-type="in" aria-pressed="${entryType === "in"}">Cash added</button>
         <button type="button" class="o" data-type="out" aria-pressed="${entryType === "out"}">Withdrawal from bank</button>
       </div>
-      <label>Done by</label>
-      <div class="people" role="group" aria-label="Done by">${PEOPLE.map(n => `<button type="button" data-by="${n}" aria-pressed="${doneBy === n}">${n}</button>`).join("")}</div>
+      <p class="lbl">Done by</p>
+      <div class="people" role="group" aria-label="Done by">${PEOPLE.map(n => `<button type="button" data-by="${n}" class="p-${n.toLowerCase()}" aria-pressed="${doneBy === n}"><span class="av" aria-hidden="true">${n[0]}</span>${n}</button>`).join("")}</div>
       <div class="two">
         <div><label for="amt">Amount</label><div class="money"><input id="amt" inputmode="decimal" autocomplete="off" placeholder="0.00" required></div></div>
         <div><label for="day">Day of month</label><input id="day" type="number" inputmode="numeric" min="1" max="${daysIn(ym)}" value="${todayIn(ym)}" required></div>
