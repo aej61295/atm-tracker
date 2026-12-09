@@ -116,13 +116,34 @@ table.t th:first-child,table.t td:first-child{text-align:left}
 table.t th{font-size:14px;color:var(--mute);font-weight:600}
 table.t tfoot td{font-weight:700;border-top:2px solid var(--ink)}
 .acts2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.kind{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px}
+.kind button{min-height:52px;border:2px solid var(--line);border-radius:12px;background:var(--bg);color:var(--ink);font:700 20px "Barlow Condensed",sans-serif;cursor:pointer}
+.kind button.atm[aria-pressed=true]{background:var(--sign);border-color:var(--sign);color:var(--yel)}
+.kind button.rent[aria-pressed=true]{background:#13633a;border-color:#13633a;color:#fff}
+.report .acts2{margin-top:4px}
+.ptitle{margin-top:22px;padding-top:14px;border-top:1px solid var(--line)}
+.ptitle h2{margin:4px 0 2px}
+.ptitle .rtitle{margin:0 0 12px}
+table.t td.l,table.t th.l{text-align:left}
+.printonly{display:none}
+
+/* Printing: a clean black-on-white page with just the report */
 @media print{
-  .top,.tabs,.toast,.noprint{display:none!important}
-  main{padding:0;max-width:none}
-  .board{-webkit-print-color-adjust:exact;print-color-adjust:exact}
-  .days details{display:block}
+  @page{margin:14mm}
+  :root{color-scheme:light}
+  body{background:#fff;color:#000;font-size:12pt}
+  .top,.tabs,.toast,.noprint,.warn{display:none!important}
+  .printonly{display:block}
+  main{padding:0!important;max-width:none}
+  .ptitle{margin:0;padding:0;border:0}
+  .tag{border:1px solid #000;background:#fff!important;color:#000!important}
+  .board,.board.rent{background:#fff!important;color:#000;border:1.5px solid #000;border-bottom-width:1.5px;break-inside:avoid}
+  .board .k,.board.rent .k{color:#333}
+  .board .v,.board .v.y,.board.rent .v.y{color:#000;font-size:22pt}
+  table.t{font-size:11pt}
+  table.t th,table.t td{border-bottom:1px solid #999;padding:5px 4px;color:#000}
+  table.t tr{break-inside:avoid}
+  table.t .note{color:#333}
+  .in,.out{color:#000!important}
+  h3{margin-top:16px;break-after:avoid}
 }
-.people{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
-.people button{min-height:50px;border:2px solid var(--line);border-radius:12px;background:var(--bg);color:var(--ink);font:700 19px "Barlow Condensed",sans-serif;cursor:pointer}
-.people button[aria-pressed=true]{background:var(--sign);border-color:var(--sign);color:var(--yel)}
-.entries .by{display:block;font:600 14px Barlow,sans-serif;color:var(--mute)}
