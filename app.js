@@ -328,6 +328,8 @@ let seenDay = { ym: curYm(), day: new Date().getDate() };
 function checkToday() {
   const k = curYm(), d = new Date().getDate(), old = seenDay;
   if (k === old.ym && d === old.day) return;
+  // a new month while she's typing: her open form still says the old month and saves there; move on the next check
+  if (k !== old.ym && busy()) return;
   seenDay = { ym: k, day: d };
   if (k !== old.ym) {
     if (ym === old.ym) ym = k;
