@@ -2,13 +2,20 @@
 // Every change is saved on this phone first, so it works with no signal. When syncing is set up and the family
 // account is signed in, changes are copied to Supabase and to the other phone. Money is kept in whole cents.
 "use strict";
-const APP_VERSION = "17";
+const APP_VERSION = "18";
 const KEY = "atm-tracker-v2", OLD_KEY = "atm-tracker-v1";
 const $ = s => document.querySelector(s);
 const main = $("#main");
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const money = c => (c < 0 ? "-$" : "$") + (Math.abs(c) / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const toCents = v => { const n = parseFloat(String(v).replace(/[$,\s]/g, "")); return isFinite(n) ? Math.round(n * 100) : null; };
+// Strict money input: 1234, 1,234.56, $12, 12. and .5 are fine; 1.2.3, 12abc, 12,50, 1e3 or 3+ decimals give null
+const toCents = v => {
+  const s = String(v).trim().replace(/^\$\s*/, "");
+  if (!/\d/.test(s) || !/^(\d{1,3}(,\d{3})+|\d+)?(\.\d{0,2})?$/.test(s)) return null;
+  const [i, f = ""] = s.replace(/,/g, "").split(".");
+  return Number(i || 0) * 100 + Number((f + "00").slice(0, 2));
+};
+const AMT_HINT = "Type an amount like 1500.00";
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const pad = n => String(n).padStart(2, "0");
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -189,6 +196,19 @@ const Sync = (() => {
 })();
 // Don't redraw the screen under someone who is typing
 const typing = () => { const a = document.activeElement; return a && a.tagName === "INPUT" && main.contains(a); };
+// One guard for every save form: a second tap within 1.5 s of a save on the same form is ignored (no double entries)
+const lastSave = {};
+const tooSoon = form => Date.now() - (lastSave[form] || 0) < 1500;
+const justSaved = form => { lastSave[form] = Date.now(); };
+// A pre-filled amount is selected when its box gets focus, so typing replaces it instead of adding to it
+main.addEventListener("focusin", ev => {
+  const el = ev.target;
+  if (el.tagName !== "INPUT" || !el.closest(".money") || !el.value) return;
+  el.select();
+  const keep = e => e.preventDefault();   // stop the tap's mouseup from dropping the selection
+  el.addEventListener("mouseup", keep, { once: true });
+  setTimeout(() => el.removeEventListener("mouseup", keep), 700);
+});
 
 // ---------- screens ----------
 function banner() {
@@ -306,14 +326,14 @@ function locPage(id) {
   $("#fstart").onsubmit = ev => {
     ev.preventDefault();
     const v = $("#start").value.trim(), c = v === "" ? null : toCents(v);
-    if (v !== "" && (c === null || c < 0)) { toast("Type a number, like 5000"); return; }
+    if (v !== "" && c === null) { toast(AMT_HINT); return; }
     put("s|" + ym + "|" + id, { k: "start", ym, loc: id, cents: c });
     document.activeElement.blur(); render(); toast(c === null ? "1st balance cleared" : "1st balance saved: " + money(c));
   };
   $("#fcomm").onsubmit = ev => {
     ev.preventDefault();
     const v = $("#comm").value.trim(), c = v === "" ? null : toCents(v);
-    if (v !== "" && (c === null || c < 0)) { toast("Type a number, like 150"); return; }
+    if (v !== "" && c === null) { toast(AMT_HINT); return; }
     put("c|" + ym + "|" + id, { k: "comm", ym, loc: id, cents: c, chk: $("#chk").value.trim() });
     document.activeElement.blur(); render(); toast(c === null ? "Commission cleared" : "Commission saved: " + money(c));
   };
@@ -327,12 +347,13 @@ function locPage(id) {
   });
   $("#fentry").onsubmit = ev => {
     ev.preventDefault();
+    if (tooSoon("entry")) return;
     const c = toCents($("#amt").value), day = parseInt($("#day").value, 10);
-    if (!c || c <= 0) { toast("Type an amount, like 2000"); return; }
+    if (!c) { toast(AMT_HINT); return; }
     if (!(day >= 1 && day <= daysIn(ym))) { toast("Pick a day from 1 to " + daysIn(ym)); return; }
     if (!doneBy) { toast("Tap who did it: " + PEOPLE.join(", ")); return; }
     const eid = uid(), type = entryType;
-    put(eid, { k: "atm", ym, loc: id, type, cents: c, day, by: doneBy, at: Date.now() });
+    put(eid, { k: "atm", ym, loc: id, type, cents: c, day, by: doneBy, at: Date.now() }); justSaved("entry");
     document.activeElement.blur(); render();
     toast((type === "in" ? "Added " : "Withdrawal from bank ") + money(c) + " saved", () => remove(eid));
   };
@@ -355,7 +376,7 @@ function locPage(id) {
 // Paid Y/N is worked out from the payments logged on it that month.
 const PTYPES = ["Rent", "Inventory payment", "Loan payment", "Property tax", "Insurance", "Employee tax"];
 const ptypeOf = e => e.ptype || "Rent";
-let payType = "Rent", payFor = null;
+let payType = "Rent", payFor = null, payPage = null;   // payPage: "item|month" whose payment form is on screen
 // Amount due in a month: the latest amount set on or before that month, so changing it never rewrites past months
 function dueOf(p, k) {
   let v = p.rent;
@@ -406,6 +427,8 @@ function propPage(id) {
   if (!p) { location.hash = "#rent"; return; }
   if (payFor !== id) { payFor = id; payType = PTYPES.includes(p.ptype || "Rent") ? (p.ptype || "Rent") : "Other"; }
   const s = rentSums(ym, p), mon = MONTHS[ym.slice(5) - 1], A = accounts();
+  // pre-fill the amount owed only when the page opens, never on the redraw after a save (a double tap can't pay it twice)
+  const opened = payPage !== id + "|" + ym; payPage = id + "|" + ym;
   const list = payments(ym, id).map(e =>
     `<li><span class="d">${mon.slice(0, 3)} ${e.day}</span><span class="a in">+${money(e.cents)}<span class="tags"><span class="ptag">${esc(ptypeOf(e))}</span>${e.by ? `<span class="by p-${esc(e.by.toLowerCase())}">${esc(e.by)}</span>` : ""}${e.acct ? `<span class="acct">${esc(e.acct)}</span>` : ""}<span class="dep ${e.dep ? "yes" : "no"}">${e.dep ? "Deposited" : "Not deposited"}</span></span></span>
       <span class="acts3">${e.dep ? "" : `<button type="button" data-dep="${esc(e.id)}">Mark deposited</button>`}<button type="button" data-edit="${esc(e.id)}">Edit</button><button type="button" data-del="${esc(e.id)}" aria-label="Delete ${money(e.cents)} on day ${e.day}">Delete</button></span></li>`).join("");
@@ -427,7 +450,7 @@ function propPage(id) {
       <p class="lbl">Done by</p>
       <div class="people" role="group" aria-label="Done by">${PEOPLE.map(n => `<button type="button" data-by="${n}" class="p-${n.toLowerCase()}" aria-pressed="${doneBy === n}"><span class="av" aria-hidden="true">${n[0]}</span>${n}</button>`).join("")}</div>
       <div class="two">
-        <div><label for="amt">Amount</label><div class="money"><input id="amt" inputmode="decimal" autocomplete="off" placeholder="0.00" value="${s.left ? (s.left / 100).toFixed(2) : ""}" required></div></div>
+        <div><label for="amt">Amount</label><div class="money"><input id="amt" inputmode="decimal" autocomplete="off" placeholder="0.00" value="${opened && s.left ? (s.left / 100).toFixed(2) : ""}" required></div></div>
         <div><label for="day">Day paid</label><input id="day" type="number" inputmode="numeric" min="1" max="${daysIn(ym)}" value="${todayIn(ym)}" required></div>
       </div>
       <p class="lbl">Deposited?</p>
@@ -484,15 +507,17 @@ function propPage(id) {
   });
   $("#fpay").onsubmit = ev => {
     ev.preventDefault();
+    if (tooSoon("pay")) return;
     const c = toCents($("#amt").value), day = parseInt($("#day").value, 10);
-    if (!c || c <= 0) { toast("Type an amount, like 1500"); return; }
+    if (!c) { toast(AMT_HINT); return; }
     if (!(day >= 1 && day <= daysIn(ym))) { toast("Pick a day from 1 to " + daysIn(ym)); return; }
     const ptype = payType === "Other" ? $("#otype").value.trim() : payType;
     if (!ptype) { toast("Type what kind of payment it is"); $("#otype").focus(); return; }
     if (!doneBy) { toast("Tap who did it: " + PEOPLE.join(", ")); return; }
     const acct = !$("#acctbox").hidden ? $("#acct").value.trim() : acctPick;
+    if (s.due > 0 && c > 2 * s.due && !confirm(`${money(c)} is more than twice the ${money(s.due)} due for ${monthName(ym)}. Save it anyway?`)) return;
     const eid = uid();
-    put(eid, { k: "pay", ym, prop: id, cents: c, day, ptype, by: doneBy, dep, acct, at: Date.now() });
+    put(eid, { k: "pay", ym, prop: id, cents: c, day, ptype, by: doneBy, dep, acct, at: Date.now() }); justSaved("pay");
     document.activeElement.blur(); render();
     toast(ptype + " " + money(c) + " saved", () => remove(eid));
   };
@@ -522,19 +547,20 @@ function propPage(id) {
   bindShares(id, p);
   $("#fexp").onsubmit = ev => {
     ev.preventDefault();
+    if (tooSoon("exp")) return;
     const c = toCents($("#xamt").value), day = parseInt($("#xday").value, 10), desc = $("#xdesc").value.trim();
-    if (!c || c <= 0) { toast("Type an amount"); $("#xamt").focus(); return; }
+    if (!c) { toast(AMT_HINT); $("#xamt").focus(); return; }
     if (!(day >= 1 && day <= daysIn(ym))) { toast("Pick a day from 1 to " + daysIn(ym)); return; }
     if (!desc) { toast("Add a short description"); $("#xdesc").focus(); return; }
     const eid = uid();
-    put(eid, { k: "exp", ym, prop: id, cents: c, day, desc, by: doneBy, at: Date.now() });
+    put(eid, { k: "exp", ym, prop: id, cents: c, day, desc, by: doneBy, at: Date.now() }); justSaved("exp");
     document.activeElement.blur(); render(); toast("Expense " + money(c) + " saved", () => remove(eid));
   };
   $("#fitem").onsubmit = ev => {
     ev.preventDefault();
     const n = $("#name").value.trim(), v = $("#rent").value.trim(), c = v === "" ? null : toCents(v), t = $("#itype").value.trim() || "Rent";
     if (!n) { toast("Give it a name"); return; }
-    if (v !== "" && (c === null || c < 0)) { toast("Type a number, like 1500"); return; }
+    if (v !== "" && c === null) { toast(AMT_HINT); return; }
     payFor = null;
     const upd = { name: n, ptype: t };
     if (c !== dueOf(p, ym)) upd.amts = Object.assign({}, p.amts || {}, { [ym]: c });
@@ -580,18 +606,19 @@ function bindQuickEdits(id, obj) {
     </form>`;
     const f = li.querySelector("form");
     f.querySelector("[data-cancel]").onclick = () => render();
-    f.amt.focus();
+    f.amt.focus(); f.amt.select();
     f.onsubmit = ev => {
       ev.preventDefault();
+      if (tooSoon("edit")) return;
       const c = toCents(f.amt.value), day = parseInt(f.day.value, 10);
-      if (!c || c <= 0) { toast("Type an amount"); return; }
+      if (!c) { toast(AMT_HINT); return; }
       if (!(day >= 1 && day <= daysIn(e.ym))) { toast("Pick a day from 1 to " + daysIn(e.ym)); return; }
       const { id: _, ...base } = Object.assign({}, e), before = Object.assign({}, e);
       const upd = { cents: c, day, by: f.by.value };
       if (isExp) upd.desc = f.desc.value.trim();
       else if (isPay) Object.assign(upd, { ptype: f.ptype.value.trim() || "Rent", dep: !!f.dep.value, acct: f.acct.value.trim() });
       else upd.type = f.type.value;
-      put(eid, Object.assign(base, upd)); document.activeElement.blur(); render(); toast("Changes saved", () => put(eid, before));
+      put(eid, Object.assign(base, upd)); justSaved("edit"); document.activeElement.blur(); render(); toast("Changed to " + money(c), () => put(eid, before));
     };
   });
 }
@@ -1086,6 +1113,7 @@ function render() {
   let h = location.hash.slice(1) || "atm";
   if (h === "home") h = "atm";
   if (h.startsWith("loc/")) h = "atm/" + h.slice(4);
+  if (!h.startsWith("rent/")) payPage = null;
   const tab = h.split("/")[0] === "rent" ? "rent" : h === "backup" ? "backup" : h === "reports" ? "reports" : "atm";
   document.body.classList.toggle("no-month", tab === "reports");
   document.querySelectorAll(".tabs a").forEach(a => a.dataset.t === tab ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
