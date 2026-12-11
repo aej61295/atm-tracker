@@ -2,7 +2,7 @@
 // Every change is saved on this phone first, so it works with no signal. When syncing is set up and the family
 // account is signed in, changes are copied to Supabase and to the other phone. Money is kept in whole cents.
 "use strict";
-const APP_VERSION = "16";
+const APP_VERSION = "17";
 const KEY = "atm-tracker-v2", OLD_KEY = "atm-tracker-v1";
 const $ = s => document.querySelector(s);
 const main = $("#main");
@@ -597,21 +597,24 @@ function bindQuickEdits(id, obj) {
 }
 
 // ---------- shareholders on a rent item (name and %) ----------
-function shareList(p, cents) { return (p.shares || []).map(x => ({ name: x.name, pct: x.pct, amt: Math.round(cents * x.pct / 100) })); }
+// Shares split p.shareBase when set (e.g. just the rent part of "rent + tax"), otherwise the amount due
+function shareList(p, cents) { if (p.shareBase) cents = p.shareBase; return (p.shares || []).map(x => ({ name: x.name, pct: x.pct, amt: Math.round(cents * x.pct / 100) })); }
 function sharesHtml(p, s) {
-  const L = shareList(p, s.due || 0), tot = L.reduce((a, x) => a + x.pct, 0);
-  return `<p class="note">For places with owners who share the money. Each person's share is worked out from the amount due.</p>
+  const L = shareList(p, s.due || 0), tot = L.reduce((a, x) => a + x.pct, 0), base = p.shareBase || s.due || 0;
+  return `<p class="note">For places with owners who share the money. Each person's share is worked out from the amount below.</p>
+    <label for="shbase">Amount the shares split</label><div class="money"><input id="shbase" inputmode="decimal" autocomplete="off" value="${base ? (base / 100).toFixed(2) : ""}" placeholder="${s.due ? (s.due / 100).toFixed(2) : "0.00"}"></div>
     <div id="shares">${L.map((x, i) => `<div class="shrow"><input aria-label="Shareholder name" value="${esc(x.name)}" data-sn="${i}" placeholder="Name"><div class="pct"><input aria-label="Percent" inputmode="decimal" value="${x.pct}" data-sp="${i}"><span>%</span></div><button type="button" class="x" data-sx="${i}" aria-label="Remove ${esc(x.name)}">×</button></div>`).join("")}</div>
     <button type="button" class="btn ghost sm" id="shadd">+ Add shareholder</button>
-    ${L.length ? `<table class="t shtab"><thead><tr><th>Shareholder</th><th>%</th><th>Share of ${money(s.due || 0)}</th><th>Share of paid</th></tr></thead><tbody>
-      ${L.map(x => `<tr><td>${esc(x.name)}</td><td>${x.pct}%</td><td>${money(x.amt)}</td><td>${money(Math.round(s.got * x.pct / 100))}</td></tr>`).join("")}
-      </tbody><tfoot><tr><td>Total</td><td class="${tot === 100 ? "" : "out"}">${tot}%</td><td>${money(L.reduce((a, x) => a + x.amt, 0))}</td><td>${money(Math.round(s.got * tot / 100))}</td></tr></tfoot></table>
+    ${L.length ? `<table class="t shtab"><thead><tr><th>Shareholder</th><th>%</th><th>Share of ${money(base)}</th><th>Share of paid</th></tr></thead><tbody>
+      ${L.map(x => `<tr><td>${esc(x.name)}</td><td>${x.pct}%</td><td>${money(x.amt)}</td><td>${money(Math.round(Math.min(s.got, base) * x.pct / 100))}</td></tr>`).join("")}
+      </tbody><tfoot><tr><td>Total</td><td class="${tot === 100 ? "" : "out"}">${tot}%</td><td>${money(L.reduce((a, x) => a + x.amt, 0))}</td><td>${money(Math.round(Math.min(s.got, base) * tot / 100))}</td></tr></tfoot></table>
       ${tot === 100 ? "" : `<p class="note out">The percentages add up to ${tot}%, not 100%.</p>`}` : ""}
     <button type="button" class="btn ghost" id="shsave"${L.length ? "" : " hidden"}>Save shareholders</button>`;
 }
 function bindShares(id, p) {
   const read = () => [...main.querySelectorAll(".shrow")].map(r => ({ name: r.querySelector("[data-sn]").value.trim(), pct: parseFloat(r.querySelector("[data-sp]").value) || 0 }));
-  const save = list => { const { id: _, ...base } = p, before = Object.assign({}, db.items[id]); put(id, Object.assign(base, { shares: list.filter(x => x.name) })); render(); toast("Shareholders saved", () => put(id, before)); };
+  const save = list => { const { id: _, ...base } = p, before = Object.assign({}, db.items[id]), v = toCents($("#shbase").value), due = dueOf(p, ym);
+    put(id, Object.assign(base, { shares: list.filter(x => x.name), shareBase: v && v !== due ? v : null })); render(); toast("Shareholders saved", () => put(id, before)); };
   $("#shadd").onclick = () => {
     const box = $("#shares"), i = box.children.length;
     box.insertAdjacentHTML("beforeend", `<div class="shrow"><input aria-label="Shareholder name" data-sn="${i}" placeholder="Name"><div class="pct"><input aria-label="Percent" inputmode="decimal" data-sp="${i}" placeholder="0"><span>%</span></div><button type="button" class="x" data-sx="${i}" aria-label="Remove">×</button></div>`);
@@ -620,6 +623,7 @@ function bindShares(id, p) {
     box.lastElementChild.querySelector(".x").onclick = ev => ev.target.closest(".shrow").remove();
   };
   main.querySelectorAll("[data-sx]").forEach(b => b.onclick = () => { b.closest(".shrow").remove(); $("#shsave").hidden = false; });
+  $("#shbase").oninput = () => { $("#shsave").hidden = false; };
   $("#shsave").onclick = () => save(read());
 }
 
@@ -646,12 +650,15 @@ function importItems(text) {
   // drop the untouched "Property 1-3" placeholders
   for (const p of P) if (/^Property \d+$/.test(p.name) && !p.rent && !live("pay").some(e => e.prop === p.id)) remove(p.id);
   let ord = nextOrd(props()), added = 0, updated = 0;
-  for (const [name, type, amount] of rows) {
+  const shares = txt => (txt || "").split(";").map(x => x.trim()).filter(Boolean).map(x => { const m = x.match(/^(.*?)[\s:]+([\d.]+)\s*%?$/); return m ? { name: m[1].trim(), pct: parseFloat(m[2]) } : null; }).filter(Boolean);
+  for (const [name, type, amount, sh, shBase] of rows) {
     const n = (name || "").trim(); if (!n) continue;
     const c = toCents(amount || ""), t = (type || "").trim() || "Rent";
     const old = have.get(n.toLowerCase());
-    if (old) { const { id, ...b } = old; put(id, Object.assign(b, { rent: c, ptype: t })); updated++; }
-    else { put("P" + uid(), { k: "prop", name: n, rent: c, ptype: t, ord: ord++ }); added++; }
+    const extra = {};
+    if (sh && sh.trim()) { extra.shares = shares(sh); extra.shareBase = toCents(shBase || "") || null; }
+    if (old) { const { id, ...b } = old; put(id, Object.assign(b, { rent: c, ptype: t }, extra)); updated++; }
+    else { put("P" + uid(), Object.assign({ k: "prop", name: n, rent: c, ptype: t, ord: ord++ }, extra)); added++; }
   }
   return { added, updated };
 }
