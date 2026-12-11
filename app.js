@@ -82,11 +82,16 @@ const atmEntries = (ym, loc) => live("atm").filter(e => e.ym === ym && e.loc ===
 const expenses = (ym, prop) => live("exp").filter(e => e.ym === ym && e.prop === prop).sort(byDay);
 const payments = (ym, prop) => live("pay").filter(e => e.ym === ym && e.prop === prop).sort(byDay);
 
-const now = new Date();
-let ym = now.getFullYear() + "-" + pad(now.getMonth() + 1);
+// "Today" is always read fresh: the app can stay open in the background for days
+const curYm = () => { const d = new Date(); return d.getFullYear() + "-" + pad(d.getMonth() + 1); };
+let ym = curYm();   // the month on screen
 const monthName = k => { const [y, m] = k.split("-"); return MONTHS[m - 1] + " " + y; };
 const daysIn = k => { const [y, m] = k.split("-").map(Number); return new Date(y, m, 0).getDate(); };
-const todayIn = k => now.getFullYear() + "-" + pad(now.getMonth() + 1) === k ? now.getDate() : 1;
+const todayIn = k => curYm() === k ? new Date().getDate() : 1;
+// "for November 2026 — not this month" on forms when the month on screen isn't the current one
+const notNow = k => k === curYm() ? "" : ` for ${monthName(k)} — not this month`;
+// "Nov 1" (with the year when it isn't this year), for save messages
+const dayName = (k, d) => MONTHS[k.slice(5) - 1].slice(0, 3) + " " + d + (k.slice(0, 4) === curYm().slice(0, 4) ? "" : ", " + k.slice(0, 4));
 function sums(k, loc) {
   let add = 0, out = 0;
   for (const e of atmEntries(k, loc)) e.type === "in" ? (add += e.cents) : (out += e.cents);
@@ -209,6 +214,32 @@ main.addEventListener("focusin", ev => {
   el.addEventListener("mouseup", keep, { once: true });
   setTimeout(() => el.removeEventListener("mouseup", keep), 700);
 });
+// Busy = typing, or a quick edit / rename box is open: background redraws wait
+const busy = () => typing() || !!main.querySelector(".qe, .qe2");
+// Redraw without losing what she has typed: boxes whose value she changed get it back after the redraw
+function renderKeep() {
+  const keep = [...main.querySelectorAll("input[id]")].filter(i => i.type !== "file" && i.value !== i.defaultValue).map(i => [i.id, i.value]);
+  render();
+  for (const [id, v] of keep) { const el = document.getElementById(id); if (el && main.contains(el)) el.value = v; }
+}
+// When the app comes back (or every minute while open), notice a new day: on the old current month, move to the new one
+let seenDay = { ym: curYm(), day: new Date().getDate() };
+function checkToday() {
+  const k = curYm(), d = new Date().getDate(), old = seenDay;
+  if (k === old.ym && d === old.day) return;
+  seenDay = { ym: k, day: d };
+  if (k !== old.ym) {
+    if (ym === old.ym) ym = k;
+    if (rep.from.slice(0, 7) === old.ym && rep.to.slice(0, 7) === old.ym && rep.preset === "month") setPreset("month");
+    if (rep.tm === old.ym) rep.tm = k;
+  }
+  if (!busy()) { renderKeep(); return; }
+  // she's typing: leave the screen alone, but day boxes she hasn't touched move to today
+  main.querySelectorAll("#day, #xday").forEach(el => { if (el !== document.activeElement && el.value === el.defaultValue) { el.max = daysIn(ym); el.value = el.defaultValue = todayIn(ym); } });
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") checkToday(); });
+window.addEventListener("focus", checkToday);
+setInterval(() => { if (document.visibilityState === "visible") checkToday(); }, 60000);
 
 // ---------- screens ----------
 function banner() {
@@ -301,7 +332,7 @@ function locPage(id) {
       <div><label for="chk">Check #</label><input id="chk" inputmode="numeric" autocomplete="off" placeholder="optional" value="${esc(commChk(ym, id))}"></div></div>
     <button class="btn ghost" type="submit">Save commission</button></form>
 
-    <h3>Add cash or a withdrawal from bank</h3>
+    <h3>Add cash or a withdrawal from bank${esc(notNow(ym))}</h3>
     <form id="fentry">
       <div class="seg" role="group" aria-label="Type">
         <button type="button" class="i" data-type="in" aria-pressed="${entryType === "in"}">Cash added</button>
@@ -355,7 +386,7 @@ function locPage(id) {
     const eid = uid(), type = entryType;
     put(eid, { k: "atm", ym, loc: id, type, cents: c, day, by: doneBy, at: Date.now() }); justSaved("entry");
     document.activeElement.blur(); render();
-    toast((type === "in" ? "Added " : "Withdrawal from bank ") + money(c) + " saved", () => remove(eid));
+    toast((type === "in" ? "Added " : "Withdrawal from bank ") + money(c) + " on " + dayName(ym, day), () => remove(eid));
   };
   bindQuickEdits(id, l);
   main.querySelectorAll("[data-del]").forEach(b => b.onclick = () => {
@@ -442,7 +473,7 @@ function propPage(id) {
       <div><div class="k">Deposited?</div><div class="v">${s.dep ? depLabel(s).replace(" deposited", "") .replace("Deposited", "Yes").replace("Not", "No") : "—"}</div></div>
     </div>
 
-    <h3>Record a payment for ${mon}</h3>
+    <h3>Record a payment for ${ym === curYm() ? mon : esc(monthName(ym)) + " — not this month"}</h3>
     <form id="fpay">
       <p class="lbl">Payment type</p>
       <div class="ptypes" role="group" aria-label="Payment type">${[...PTYPES, "Other"].map(t => `<button type="button" data-pt="${t}" aria-pressed="${payType === t}">${t}</button>`).join("")}</div>
@@ -519,7 +550,7 @@ function propPage(id) {
     const eid = uid();
     put(eid, { k: "pay", ym, prop: id, cents: c, day, ptype, by: doneBy, dep, acct, at: Date.now() }); justSaved("pay");
     document.activeElement.blur(); render();
-    toast(ptype + " " + money(c) + " saved", () => remove(eid));
+    toast(ptype + " " + money(c) + " saved on " + dayName(ym, day), () => remove(eid));
   };
   main.querySelectorAll("[data-pt]").forEach(b => b.onclick = () => {
     payType = b.dataset.pt;
@@ -554,7 +585,7 @@ function propPage(id) {
     if (!desc) { toast("Add a short description"); $("#xdesc").focus(); return; }
     const eid = uid();
     put(eid, { k: "exp", ym, prop: id, cents: c, day, desc, by: doneBy, at: Date.now() }); justSaved("exp");
-    document.activeElement.blur(); render(); toast("Expense " + money(c) + " saved", () => remove(eid));
+    document.activeElement.blur(); render(); toast("Expense " + money(c) + " saved on " + dayName(ym, day), () => remove(eid));
   };
   $("#fitem").onsubmit = ev => {
     ev.preventDefault();
@@ -1132,7 +1163,7 @@ render();
 if ("serviceWorker" in navigator) {
   const hadController = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).then(reg => {
-    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") reg.update().catch(() => {}); });
+    document.addEventListener("visibilitychange", () => { if (reg && document.visibilityState === "visible") reg.update().catch(() => {}); });
   }).catch(() => {});
   let reloaded = false;
   navigator.serviceWorker.addEventListener("controllerchange", () => {
