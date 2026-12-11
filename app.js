@@ -34,8 +34,8 @@ function defaults(items) {
   return items;
 }
 // Data saved by the first version of the app (before syncing existed)
-function fromV1(o) {
-  const items = {}, t = Date.now();
+function fromV1(o, t = Date.now()) {
+  const items = {};
   (o.locations || []).forEach((l, i) => { items[l.id] = { k: "loc", name: l.name, ord: i + 1, u: l.name === "Location " + (i + 1) ? 0 : t }; });
   for (const [ym, m] of Object.entries(o.months || {})) for (const [loc, r] of Object.entries(m)) {
     if (r.start !== null && r.start !== undefined) items["s|" + ym + "|" + loc] = { k: "start", ym, loc, cents: r.start, u: t };
@@ -47,10 +47,47 @@ function fromV1(o) {
     for (const e of L) items[e.id] = { k: "pay", ym, prop, cents: e.cents, day: e.day, at: e.at || t, u: t };
   return items;
 }
+// Toast state comes first: a failed save while starting up may need it
+let tt, undoFn, toastAt = 0, toastHash = "";
+// blocked: the phone refuses website storage (Safari "Block All Cookies"); damaged: name of the copy kept of unreadable
+// saved data; noWrite: that copy couldn't be made, so the original is never written over; saveFailed: the last save failed
+let blocked = false, damaged = "", noWrite = false, saveFailed = false;
+try { localStorage.getItem(KEY); } catch (e) { blocked = true; }
+const lsGet = k => { try { return localStorage.getItem(k); } catch (e) { return null; } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, v); return true; } catch (e) { return false; } };
+// Ids and items from outside (another tab, a backup file) must look like ours
+const okId = id => /^[\w|.:-]+$/.test(id) && !["__proto__", "constructor", "prototype"].includes(id);
+const KINDS = ["loc", "start", "atm", "prop", "pay", "comm", "exp"];
+const isYm = v => typeof v === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(v);
+const isC = v => Number.isInteger(v), isCn = v => v == null || isC(v), isTxt = v => v == null || typeof v === "string";
+const okShares = L => L == null || (Array.isArray(L) && L.every(x => x && isTxt(x.name) && Number.isFinite(x.pct)));
+const okMap = (o, f) => o == null || (typeof o === "object" && !Array.isArray(o) && Object.entries(o).every(([m, v]) => isYm(m) && f(v)));
+// Whole cents, real months and days, in/out, text where text goes (deleted items only need a kind)
+function okItem(it) {
+  if (!it || typeof it !== "object" || Array.isArray(it) || !KINDS.includes(it.k) || (it.u != null && !Number.isFinite(it.u))) return false;
+  if (it.del) return true;
+  const day = it.day == null || (Number.isInteger(it.day) && it.day >= 1 && it.day <= 31), ord = it.ord == null || Number.isFinite(it.ord);
+  switch (it.k) {
+    case "loc": return typeof it.name === "string" && ord;
+    case "start": case "comm": return isYm(it.ym) && typeof it.loc === "string" && isCn(it.cents) && isTxt(it.chk);
+    case "atm": return isYm(it.ym) && typeof it.loc === "string" && (it.type === "in" || it.type === "out") && isC(it.cents) && day && isTxt(it.by);
+    case "pay": case "exp": return isYm(it.ym) && typeof it.prop === "string" && isC(it.cents) && day && [it.by, it.desc, it.acct, it.ptype].every(isTxt);
+    case "prop": return typeof it.name === "string" && isCn(it.rent) && isCn(it.shareBase) && ord && [it.ptype, it.src].every(isTxt)
+      && (it.from == null || isYm(it.from)) && (it.end == null || isYm(it.end)) && okShares(it.shares) && okMap(it.amts, isCn)
+      && okMap(it.shareHist, h => h && typeof h === "object" && okShares(h.shares) && isCn(h.base));
+  }
+  return false;
+}
 function load() {
-  try { const d = JSON.parse(localStorage.getItem(KEY)); if (d && d.items) return d; } catch (e) {}
+  const raw = lsGet(KEY);
+  if (raw !== null) {
+    try { const d = JSON.parse(raw); if (d && d.items && typeof d.items === "object") { d.dirty = d.dirty || {}; return d; } } catch (e) {}
+    // saved data that can't be read is copied aside, never silently written over
+    damaged = KEY + "-damaged-" + new Date().toISOString().replace(/[:.]/g, "-");
+    if (!lsSet(damaged, raw)) noWrite = true;
+  }
   let items = {};
-  try { const o = JSON.parse(localStorage.getItem(OLD_KEY)); if (o && o.locations) items = fromV1(o); } catch (e) {}
+  try { const o = JSON.parse(lsGet(OLD_KEY)); if (o && o.locations) items = fromV1(o); } catch (e) {}
   const dirty = {};
   for (const [id, it] of Object.entries(items)) if (it.u) dirty[id] = 1;
   return { items, dirty, lastPull: null, lastBackup: null };
@@ -69,21 +106,59 @@ function migrate(items) {
     items[id] = q;
   }
 }
-db = load();
+db = blocked ? { items: {}, dirty: {}, lastPull: null, lastBackup: null } : load();
 defaults(db.items);
 migrate(db.items);
+// Bring in what another copy of the tracker saved (a second tab, or the home-screen app and the browser): for each item
+// the newer change (higher u) wins, and its "not synced yet" mark comes with it
+function mergeIn(d) {
+  let changed = false;
+  for (const [id, it] of Object.entries(d.items || {})) {
+    if (!okId(id) || !it || typeof it !== "object") continue;
+    const mine = db.items[id];
+    if (!mine || (it.u || 0) > (mine.u || 0)) { db.items[id] = it; if ((d.dirty || {})[id]) db.dirty[id] = 1; else delete db.dirty[id]; changed = true; }
+  }
+  if (d.lastBackup && (!db.lastBackup || d.lastBackup > db.lastBackup)) db.lastBackup = d.lastBackup;
+  if (d.lastPull && (!db.lastPull || d.lastPull > db.lastPull)) db.lastPull = d.lastPull;
+  return changed;
+}
+// Save on this phone, after merging in anything another copy saved meanwhile. Returns false if it couldn't save.
 function save() {
-  try { localStorage.setItem(KEY, JSON.stringify(db)); }
-  catch (e) { toast("Could not save! Phone storage may be full. Save a backup now."); }
+  let ok = false;
+  if (!blocked && !noWrite) try {
+    const raw = localStorage.getItem(KEY);
+    let d = null; try { d = raw && JSON.parse(raw); } catch (e) {}
+    if (d && d.items) mergeIn(d);
+    localStorage.setItem(KEY, JSON.stringify(db));
+    ok = true;
+  } catch (e) {}
+  if (ok === saveFailed) { saveFailed = !ok; saveBar(); }
+  return ok;
+}
+// A red bar that stays until a save works again
+function saveBar() {
+  let el = $("#savebar");
+  if (!el) { el = document.createElement("div"); el.id = "savebar"; el.className = "savebar"; el.setAttribute("role", "alert"); $(".top").prepend(el); }
+  el.innerHTML = `NOT saved — phone storage is full. <a href="#backup">Save a backup now.</a>`;
+  el.hidden = !saveFailed || blocked;
+  if (saveFailed) hideToast();
+  padTop();
 }
 save();
+// another copy of the tracker saved: merge it in and redraw (unless she's typing)
+window.addEventListener("storage", e => {
+  if (e.key !== KEY || !e.newValue) return;
+  let d = null; try { d = JSON.parse(e.newValue); } catch (x) {}
+  if (d && d.items && mergeIn(d) && !busy()) renderKeep();
+});
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 
 // quiet: don't save yet (the caller saves once after many changes)
 function put(id, obj, quiet) {
   obj.u = Math.max(Date.now(), ((db.items[id] || {}).u || 0) + 1);
   db.items[id] = obj; db.dirty[id] = 1;
-  if (!quiet) { save(); Sync.soon(); }
+  if (quiet) return true;
+  const ok = save(); Sync.soon(); return ok;
 }
 function remove(id) { const it = db.items[id]; if (it) put(id, Object.assign({}, it, { del: true })); }
 const live = k => Object.entries(db.items).filter(([, it]) => it.k === k && !it.del).map(([id, it]) => Object.assign({ id }, it));
@@ -117,8 +192,9 @@ function sums(k, loc) {
 }
 
 // ---------- toast with undo ----------
-let tt, undoFn, toastAt = 0, toastHash = "";
+// While the "NOT saved" bar is up, success messages (and their Undo) stay away
 function toast(msg, undo) {
+  if (saveFailed && undo) return;
   $("#toast-t").textContent = msg;
   undoFn = undo; toastAt = Date.now(); toastHash = location.hash;
   $("#toast-undo").hidden = !undo;
@@ -126,6 +202,7 @@ function toast(msg, undo) {
   clearTimeout(tt);
   tt = setTimeout(hideToast, undo ? 6000 : 3500);
 }
+const done = msg => { if (!saveFailed) toast(msg); };   // a success message without Undo
 function hideToast() { $("#toast").classList.remove("on"); undoFn = null; clearTimeout(tt); }
 $("#toast-undo").onclick = () => {
   if (Date.now() - toastAt < 600) return;   // too soon to be meant: a second tap on the Save button under it
@@ -304,6 +381,7 @@ function atmHome() {
     const id = "L" + uid();
     put(id, { k: "loc", name: "Location " + (L.length + 1), ord: nextOrd(L) });
     location.hash = "#atm/" + id;
+    toast("Location added", () => { remove(id); location.hash = "#atm"; });
   };
 }
 
@@ -320,22 +398,24 @@ function dayByDay(L) {
   if (!days.size) return `<h3>Day by day</h3><p class="note">No cash added yet in ${monthName(ym)}.</p>`;
   return `<h3>Day by day</h3><ul class="days">${[...days.entries()].sort((a, b) => b[0] - a[0]).map(([day, d]) => `<li><details>
     <summary><span class="d">${mon} ${day}</span><span class="a in">${d.add ? "+" + money(d.add) : ""}</span>${d.out ? `<span class="a out">−${money(d.out)}</span>` : ""}</summary>
-    <ul>${d.list.sort(byDay).map(e => `<li><span>${esc(names.get(e.loc))}${byTxt(e)}</span><span class="${e.type}">${e.type === "in" ? "+" : "−"}${money(e.cents)}</span></li>`).join("")}</ul>
+    <ul>${d.list.sort(byDay).map(e => `<li><span>${esc(names.get(e.loc))}${byTxt(e)}</span><span class="${esc(e.type)}">${e.type === "in" ? "+" : "−"}${money(e.cents)}</span></li>`).join("")}</ul>
   </details></li>`).join("")}</ul>`;
 }
 
 let entryType = "in", locOpen = null;   // locOpen: the location page on screen; opening one starts on "Cash added"
 const PEOPLE = ["Anu", "Shaju", "Emmanuel"];
-let doneBy = localStorage.getItem("atm-by") || "";
+let doneBy = lsGet("atm-by") || "";
 const byTxt = e => e.by ? " · " + esc(e.by) : "";
 function locPage(id) {
-  const l = locs().find(x => x.id === id);
+  const all = locs(), pos = all.findIndex(x => x.id === id), l = all[pos];
   if (!l) { location.hash = "#atm"; return; }
+  // a location can be removed only while it has nothing entered in any month
+  const used = live("atm").some(e => e.loc === id) || live("start").some(e => e.loc === id && e.cents != null) || live("comm").some(e => e.loc === id && (e.cents != null || e.chk));
   if (locOpen !== id) { locOpen = id; entryType = "in"; }
   const s = sums(ym, id), mon = MONTHS[ym.slice(5) - 1];
   const list = atmEntries(ym, id).map(e =>
     `<li><span class="d">${mon.slice(0, 3)} ${e.day}</span>
-      <span class="a ${e.type}">${e.type === "in" ? "+" : "−"}${money(e.cents)}${e.by ? `<span class="by p-${esc(e.by.toLowerCase())}">${esc(e.by)}</span>` : ""}</span>
+      <span class="a ${esc(e.type)}">${e.type === "in" ? "+" : "−"}${money(e.cents)}${e.by ? `<span class="by p-${esc(e.by.toLowerCase())}">${esc(e.by)}</span>` : ""}</span>
       <span class="acts3"><button type="button" data-edit="${esc(e.id)}">Edit</button><button type="button" data-del="${esc(e.id)}" aria-label="Delete ${money(e.cents)} on day ${e.day}">Delete</button></span></li>`).join("");
   main.innerHTML = `<a class="back" href="#atm">‹ All ATM locations</a>
     <span class="tag atm">ATM</span>${titleHtml(l.name)}
@@ -377,24 +457,42 @@ function locPage(id) {
 
     <h3>Location name</h3>
     <form id="fname"><input id="name" value="${esc(l.name)}" aria-label="Location name" autocomplete="off">
-    <button class="btn ghost" type="submit">Save name</button></form>`;
+    <button class="btn ghost" type="submit">Save name</button></form>
+    <div class="two moves">${pos > 0 ? `<button class="btn ghost" id="mvup" type="button">Move up</button>` : "<span></span>"}${pos < all.length - 1 ? `<button class="btn ghost" id="mvdn" type="button">Move down</button>` : ""}</div>
+    ${used ? "" : `<button class="danger-link" id="rmloc" type="button">Remove this location</button>`}`;
+
+  // order on the ATM list: swap with the one above or below (numbers them 1, 2, 3… so the swap always shows)
+  const move = d => {
+    const L = locs(), i = L.findIndex(x => x.id === id);
+    [L[i], L[i + d]] = [L[i + d], L[i]];
+    L.forEach((x, j) => { if (x.ord !== j + 1) { const { id: lid, ...it } = x; put(lid, Object.assign(it, { ord: j + 1 }), true); } });
+    save(); Sync.soon(); render(); done(`Moved ${d < 0 ? "up" : "down"}: now ${i + d + 1} of ${L.length}`);
+  };
+  if ($("#mvup")) $("#mvup").onclick = () => move(-1);
+  if ($("#mvdn")) $("#mvdn").onclick = () => move(1);
+  if ($("#rmloc")) $("#rmloc").onclick = () => {
+    if (!confirm(`Remove ${l.name}? It has no entries in any month.`)) return;
+    const before = Object.assign({}, db.items[id]);
+    remove(id); location.hash = "#atm";
+    toast(l.name + " removed", () => put(id, Object.assign({}, before, { del: false })));
+  };
 
   $("#fstart").onsubmit = ev => {
     ev.preventDefault();
     const v = $("#start").value.trim(), c = v === "" ? null : toCents(v);
     if (v !== "" && c === null) { toast(AMT_HINT); focusField($("#start")); return; }
     put("s|" + ym + "|" + id, { k: "start", ym, loc: id, cents: c });
-    document.activeElement.blur(); render(); toast(c === null ? "1st balance cleared" : "1st balance saved: " + money(c));
+    document.activeElement.blur(); render(); done(c === null ? "1st balance cleared" : "1st balance saved: " + money(c));
   };
   $("#fcomm").onsubmit = ev => {
     ev.preventDefault();
     const v = $("#comm").value.trim(), c = v === "" ? null : toCents(v);
     if (v !== "" && c === null) { toast(AMT_HINT); focusField($("#comm")); return; }
     put("c|" + ym + "|" + id, { k: "comm", ym, loc: id, cents: c, chk: $("#chk").value.trim() });
-    document.activeElement.blur(); render(); toast(c === null ? "Commission cleared" : "Commission saved: " + money(c));
+    document.activeElement.blur(); render(); done(c === null ? "Commission cleared" : "Commission saved: " + money(c));
   };
   main.querySelectorAll("[data-by]").forEach(b => b.onclick = () => {
-    doneBy = b.dataset.by; localStorage.setItem("atm-by", doneBy);
+    doneBy = b.dataset.by; lsSet("atm-by", doneBy);
     main.querySelectorAll("[data-by]").forEach(x => x.setAttribute("aria-pressed", x === b));
   });
   main.querySelectorAll("[data-type]").forEach(b => b.onclick = () => {
@@ -424,7 +522,7 @@ function locPage(id) {
     const n = $("#name").value.trim();
     if (!nameOk(locs(), id, n)) { focusField($("#name")); return; }
     const { id: _, ...it } = l; put(id, Object.assign(it, { name: n }));
-    document.activeElement.blur(); render(); toast("Name saved");
+    document.activeElement.blur(); render(); done("Name saved");
   };
 }
 
@@ -608,7 +706,7 @@ function propPage(id) {
   });
   // both Done by pickers on this page (payment and expense) show the same person
   main.querySelectorAll("[data-by]").forEach(b => b.onclick = () => {
-    doneBy = b.dataset.by; localStorage.setItem("atm-by", doneBy);
+    doneBy = b.dataset.by; lsSet("atm-by", doneBy);
     main.querySelectorAll("[data-by]").forEach(x => x.setAttribute("aria-pressed", x.dataset.by === doneBy));
   });
   main.querySelectorAll("[data-dep]").forEach(b => b.onclick = () => {
@@ -650,7 +748,7 @@ function propPage(id) {
       if (p.from && ym < p.from) upd.from = ym;
       if (p.end && ym >= p.end) upd.end = null;
     }
-    put(id, Object.assign({}, base, upd)); document.activeElement.blur(); render(); toast("Saved");
+    put(id, Object.assign({}, base, upd)); document.activeElement.blur(); render(); done("Saved");
   };
   if ($("#track")) $("#track").onclick = () => {
     const before = Object.assign({}, db.items[id]), upd = {};
@@ -1266,7 +1364,7 @@ async function giveFile(name, text, type) {
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
   return true;
 }
-const stamp = () => { const d = new Date(); return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()); };
+const stamp = time => { const d = new Date(); return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + (time ? "-" + pad(d.getHours()) + pad(d.getMinutes()) : ""); };
 
 function syncSection() {
   if (!Sync.on) return `<h3>Sync between phones</h3><p class="note">Syncing isn't turned on yet. Until it is, numbers stay only on this phone.</p>`;
@@ -1306,7 +1404,7 @@ function backupPage() {
     <input id="imp" type="file" accept=".csv,text/csv,text/plain" hidden>
 
     <h3>Restore from a backup</h3>
-    <p class="note">Replaces everything with what is in the backup file${Sync.user ? ", on both phones" : ""}.</p>
+    <p class="note">Brings back what is in the backup file. Anything changed later on this phone is kept, and you can undo it right after.</p>
     <label class="btn ghost" for="rf">Choose backup file…</label>
     <input id="rf" type="file" accept=".json,application/json" hidden>
     <p class="note">Tip: always open the tracker from its home screen icon. It works with no signal.</p>
@@ -1328,7 +1426,7 @@ function backupPage() {
   if ($("#so")) $("#so").onclick = () => { if (confirm("Sign out? This phone keeps its numbers but stops syncing until you sign in again.")) Sync.signOut(); };
 
   $("#bk").onclick = async () => {
-    if (await giveFile(`tracker-backup-${stamp()}.json`, JSON.stringify({ app: "atm-rent-tracker", v: 2, items: db.items }), "application/json")) {
+    if (await giveFile(`tracker-backup-${stamp(true)}.json`, JSON.stringify({ app: "atm-rent-tracker", v: 2, items: db.items }), "application/json")) {
       db.lastBackup = new Date().toISOString(); save(); render(); toast("Backup saved");
     }
   };
@@ -1350,24 +1448,41 @@ function backupPage() {
     toast(plan.result, undo);
   };
   $("#rf").onchange = async ev => {
-    const file = ev.target.files[0]; if (!file) return;
-    try {
-      const d = JSON.parse(await file.text());
-      const items = d && d.items ? d.items : d && d.locations ? fromV1(d) : null;
-      if (!items) throw 0;
-      if (!confirm(`Replace everything with the backup "${file.name}"?`)) return;
-      defaults(items);
-      for (const id of Object.keys(db.items)) if (!items[id] && !db.items[id].del) remove(id);
-      for (const [id, it] of Object.entries(items)) put(id, Object.assign({}, it));
-      render(); toast("Backup restored");
-    } catch (e) { toast("That file isn't a tracker backup"); }
+    const file = ev.target.files[0]; ev.target.value = ""; if (!file) return;
+    let b = null;
+    try { b = checkBackup(JSON.parse(await file.text())); } catch (e) {}
+    if (!b) { toast("This isn't a tracker backup"); return; }
+    // newer wins, item by item: what changed on this phone after the backup stays
+    const take = Object.keys(b.items).filter(id => !db.items[id] || (b.items[id].u || 0) > (db.items[id].u || 0));
+    if (!take.length) { toast("This phone already has everything in that backup"); return; }
+    const sum = items => { const L = Object.values(items), n = L.filter(it => !it.del && ["atm", "pay", "exp"].includes(it.k)).length, u = Math.max(0, ...L.map(it => it.u || 0));
+      return `${n} ${n === 1 ? "entry" : "entries"}${u > 1e12 ? ", last change " + new Date(u).toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" }) : ""}`; };
+    if (!confirm(`Restore from this backup?\n\nBackup: ${sum(b.items)}.\nThis phone: ${sum(db.items)}.\n\n${take.length} ${take.length === 1 ? "item" : "items"} will be brought back. Anything changed on this phone after the backup is kept.${b.skipped ? `\n${b.skipped} damaged ${b.skipped === 1 ? "item" : "items"} in the file will be left out.` : ""}`)) return;
+    const before = {};   // what this phone had, for Undo
+    for (const id of take) { before[id] = db.items[id] ? Object.assign({}, db.items[id]) : null; db.items[id] = Object.assign({}, b.items[id], { u: b.items[id].u || 0 }); db.dirty[id] = 1; }
+    migrate(db.items);   // rent items from an older version get their start month
+    save(); Sync.soon(); render();
+    toast(`Backup restored: ${take.length} ${take.length === 1 ? "item" : "items"} brought back`, () => {
+      for (const [id, it] of Object.entries(before)) put(id, it ? Object.assign({}, it) : Object.assign({}, db.items[id], { del: true }), true);
+      save(); Sync.soon(); render(); done("Restore undone");
+    });
   };
+}
+// A backup file, checked before anything is restored: null if it isn't ours, else the usable items and how many were left out
+function checkBackup(d) {
+  if (!d || typeof d !== "object" || Array.isArray(d) || (d.app && d.app !== "atm-rent-tracker")) return null;
+  const items = d.items !== undefined ? d.items : d.locations ? fromV1(d, 1) : null;   // first-version backups count as older than any change here
+  if (!items || typeof items !== "object" || Array.isArray(items) || !Object.values(items).every(it => it && KINDS.includes(it.k))) return null;
+  const ok = {}; let skipped = 0;
+  for (const [id, it] of Object.entries(items)) if (okId(id) && okItem(it)) ok[id] = it; else skipped++;
+  return Object.keys(ok).length ? { items: ok, skipped } : null;
 }
 
 // ---------- router ----------
 function render() {
   $("#mlabel").textContent = monthName(ym);
   padTop();
+  if (blocked) { main.innerHTML = `<p class="warn">This phone is blocking website storage, so the tracker can't keep any numbers. To fix it: Settings → Safari → turn off Block All Cookies. Then open the tracker again.</p>`; return; }
   let h = location.hash.slice(1) || "atm";
   if (h === "home") h = "atm";
   if (h.startsWith("loc/")) h = "atm/" + h.slice(4);
@@ -1382,6 +1497,23 @@ function render() {
   else if (tab === "backup") backupPage();
   else if (tab === "reports") reportsPage();
   else atmHome();
+  damagedWarn();
+}
+// Saved data that couldn't be read was kept aside (see load). Every screen says so until that copy is saved as a file.
+function damagedWarn() {
+  const keys = [];
+  if (noWrite) keys.push(KEY);
+  else try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && k.startsWith(KEY + "-damaged-") && !k.startsWith(KEY + "-damaged-saved-")) keys.push(k); } } catch (e) {}
+  if (!keys.length) return;
+  main.insertAdjacentHTML("afterbegin", `<p class="warn">The numbers saved on this phone couldn't be read${damaged ? ", so the tracker started empty" : ""}. ${noWrite ? "They were left as they were." : "A copy of them is kept on this phone."} Restore your latest backup on the <a href="#backup">Backup</a> page, and <button class="linkbtn" id="dmg" type="button">save the unreadable copy as a file</button> so it can be looked at.</p>`);
+  $("#dmg").onclick = async () => {
+    for (const k of keys) {
+      const raw = lsGet(k) || "";
+      if (!await giveFile(`tracker-unreadable-${stamp(true)}.txt`, raw, "text/plain")) return;
+      if (k !== KEY && lsSet(k.replace("-damaged-", "-damaged-saved-"), raw)) try { localStorage.removeItem(k); } catch (e) {}   // kept, just marked as saved
+    }
+    render();
+  };
 }
 let lastHash = location.hash;
 window.addEventListener("hashchange", () => {
@@ -1389,7 +1521,7 @@ window.addEventListener("hashchange", () => {
   render(); if (location.hash !== lastHash) { scrollTo(0, 0); lastHash = location.hash; }
 });
 // Boxes scrolled into view stop below the sticky header (its height changes with the safe area and text size)
-const padTop = () => { const t = $(".top"); document.documentElement.style.scrollPaddingTop = (getComputedStyle(t).position === "sticky" ? t.offsetHeight : 0) + 8 + "px"; };
+function padTop() { const t = $(".top"); document.documentElement.style.scrollPaddingTop = (getComputedStyle(t).position === "sticky" ? t.offsetHeight : 0) + 8 + "px"; }
 window.addEventListener("resize", padTop);
 render();
 
@@ -1399,11 +1531,18 @@ if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).then(reg => {
     document.addEventListener("visibilitychange", () => { if (reg && document.visibilityState === "visible") reg.update().catch(() => {}); });
   }).catch(() => {});
+  // A new version took over. Reload at once only if nothing is typed or open for editing; otherwise offer a bar, and
+  // reload when the app is put away with nothing typed.
+  const unsaved = () => typing() || !!main.querySelector(".qe, .qe2") || [...main.querySelectorAll("input:not([type=file])")].some(i => i.value !== i.defaultValue);
   let reloaded = false;
   navigator.serviceWorker.addEventListener("controllerchange", () => {
     if (!hadController || reloaded) return;
     reloaded = true;
-    const go = () => location.reload();
-    if (typing()) document.addEventListener("focusout", go, { once: true }); else go();
+    if (!unsaved()) { location.reload(); return; }
+    const bar = document.createElement("button");
+    bar.type = "button"; bar.id = "updbar"; bar.className = "updbar"; bar.textContent = "New version ready — tap to update";
+    bar.onclick = () => location.reload();
+    $(".top").prepend(bar); padTop();
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden" && !unsaved()) location.reload(); });
   });
 }

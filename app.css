@@ -274,5 +274,12 @@ p.out{color:var(--bad)}
 @media print{.st2 td.sh span{font-size:8pt}.pen{display:none}}
 .entries .desc{display:block;font:400 15px Barlow,sans-serif;color:var(--ink)}
 @media print{.st2 tfoot{display:table-row-group}}
+/* data safety bars at the top of the header: storage full (red, stays until a save works) and a new version waiting */
+.savebar{background:var(--red);color:#fff;font:700 17px/1.3 Barlow,sans-serif;padding:4px 12px;border-radius:10px;margin:0 0 8px;text-align:center}
+.savebar a{color:#fff;text-decoration:underline;display:inline-flex;align-items:center;min-height:44px}
+.savebar[hidden]{display:none}
+.updbar{display:block;width:100%;min-height:44px;margin:0 0 8px;border:0;border-radius:10px;background:var(--yel);color:#111820;font:700 17px Barlow,sans-serif;cursor:pointer}
+.moves .btn{margin-top:0}
+.moves{margin-top:10px}
 .linkbtn{background:none;border:0;color:inherit;font:inherit;font-weight:600;text-decoration:underline;padding:0;min-height:44px;cursor:pointer}
 @media (orientation:landscape) and (max-height:500px){.top{position:static}}
