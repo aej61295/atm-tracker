@@ -899,8 +899,9 @@ function applyImport(plan) {
 const iso = d => d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
 const parseIso = v => { const [y, m, d] = v.split("-").map(Number); return new Date(y, m - 1, d); };
 const nice = v => parseIso(v).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
-const niceDay = v => parseIso(v).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
-const rep = { view: "summary", kind: "atm", preset: "month", from: "", to: "", loc: "all", by: "all", prop: "all", ptype: "all" };
+const niceDay = (v, yr) => parseIso(v).toLocaleDateString("en-US", yr ? { weekday: "short", month: "short", day: "numeric", year: "numeric" } : { weekday: "short", month: "short", day: "numeric" });
+// tm: the month of the Monthly table / Monthly sheet, kept apart from the Summary dates
+const rep = { view: "summary", kind: "atm", preset: "month", from: "", to: "", tm: "", loc: "all", by: "all", prop: "all", ptype: "all" };
 function setPreset(p, base) {
   const d = base || new Date();
   rep.preset = p;
@@ -908,10 +909,16 @@ function setPreset(p, base) {
   if (p === "week") { const s = new Date(d); s.setDate(d.getDate() - d.getDay()); const e = new Date(s); e.setDate(s.getDate() + 6); rep.from = iso(s); rep.to = iso(e); }
   if (p === "month") { rep.from = iso(new Date(d.getFullYear(), d.getMonth(), 1)); rep.to = iso(new Date(d.getFullYear(), d.getMonth() + 1, 0)); }
 }
-setPreset("month");
+setPreset("month"); rep.tm = rep.from.slice(0, 7);
+const addMonths = (k, n) => { const [y, m] = k.split("-").map(Number), d = new Date(y, m - 1 + n, 1); return d.getFullYear() + "-" + pad(d.getMonth() + 1); };
 function shiftRange(dir) {
   const f = parseIso(rep.from), t = parseIso(rep.to);
-  if (rep.preset === "month") { setPreset("month", new Date(f.getFullYear(), f.getMonth() + dir, 1)); return; }
+  // whole months (a 1st to a month's last day) move by whole months
+  if (f.getDate() === 1 && t.getDate() === daysIn(rep.to.slice(0, 7))) {
+    const n = (t.getFullYear() - f.getFullYear()) * 12 + t.getMonth() - f.getMonth() + 1, k = addMonths(rep.from.slice(0, 7), dir * n);
+    rep.from = k + "-01"; rep.to = addMonths(k, n - 1) + "-" + pad(daysIn(addMonths(k, n - 1)));
+    return;
+  }
   const n = Math.round((t - f) / 864e5) + 1;
   f.setDate(f.getDate() + dir * n); t.setDate(t.getDate() + dir * n);
   rep.from = iso(f); rep.to = iso(t);
@@ -942,30 +949,41 @@ function reportData() {
   return { L, names, entries, firsts, days, per, add, out, comm };
 }
 function rentReportData() {
-  const typeOk = p => rep.ptype === "all" || (rep.ptype === "Other" ? !PTYPES.includes(itemType(p)) : itemType(p) === rep.ptype);
-  const P = props().filter(p => (rep.prop === "all" || p.id === rep.prop) && typeOk(p)), names = new Map(P.map(p => [p.id, p.name]));
-  const inRange = live("pay").filter(e => names.has(e.prop)).map(e => Object.assign({ date: e.ym + "-" + pad(e.day) }, e))
-    .filter(e => e.date >= rep.from && e.date <= rep.to).sort((a, b) => a.date.localeCompare(b.date) || (a.at || 0) - (b.at || 0));
-  const entries = inRange.filter(e => rep.by === "all" || e.by === rep.by);
+  const f = parseIso(rep.from), t = parseIso(rep.to);
   // amounts due only make sense for whole months: count them when the dates run from a 1st to a month's last day
-  const f = parseIso(rep.from), t = parseIso(rep.to), endOfT = new Date(t.getFullYear(), t.getMonth() + 1, 0).getDate();
-  const months = f.getDate() === 1 && t.getDate() === endOfT ? (t.getFullYear() - f.getFullYear()) * 12 + t.getMonth() - f.getMonth() + 1 : 0;
-  const per = new Map(P.map(p => [p.id, { got: 0, all: 0 }])), types = new Map(), byMonth = new Map();
+  const months = f.getDate() === 1 && t.getDate() === daysIn(rep.to.slice(0, 7)) ? (t.getFullYear() - f.getFullYear()) * 12 + t.getMonth() - f.getMonth() + 1 : 0;
+  // every month the dates touch, so the report can be split by month
+  const mlist = [];
+  for (let d = new Date(f.getFullYear(), f.getMonth(), 1); iso(d) <= rep.to; d = new Date(d.getFullYear(), d.getMonth() + 1, 1)) mlist.push(d.getFullYear() + "-" + pad(d.getMonth() + 1));
+  const dated = e => Object.assign({ date: e.ym + "-" + pad(e.day) }, e), inR = e => e.date >= rep.from && e.date <= rep.to;
+  // one pass over payments and expenses; paid per item and month counts every payment (any type, whoever logged it)
+  const pays = live("pay").map(dated), exps0 = live("exp").map(dated), paidM = new Map(), used = new Set();
+  for (const e of pays) { paidM.set(e.ym + "|" + e.prop, (paidM.get(e.ym + "|" + e.prop) || 0) + e.cents); if (inR(e)) used.add(e.prop); }
+  for (const e of exps0) if (inR(e)) used.add(e.prop);
+  // Type filter: payments by their own type; items of that type stay listed (with what they owe), so do items with such payments
+  const typeOk = x => rep.ptype === "all" || (rep.ptype === "Other" ? !PTYPES.includes(x) : x === rep.ptype);
+  const typed = pays.filter(e => inR(e) && typeOk(ptypeOf(e))), withTyped = new Set(typed.map(e => e.prop));
+  const P = props().filter(p => (rep.prop === "all" || p.id === rep.prop) &&
+    ((typeOk(itemType(p)) && (mlist.some(k => activeIn(p, k)) || used.has(p.id))) || withTyped.has(p.id)));
+  const names = new Map(P.map(p => [p.id, p.name]));
+  const byDate = (a, b) => a.date.localeCompare(b.date) || (a.at || 0) - (b.at || 0);
+  const entries = typed.filter(e => names.has(e.prop) && (rep.by === "all" || e.by === rep.by)).sort(byDate);
+  const per = new Map(P.map(p => [p.id, { got: 0 }])), types = new Map(), byMonth = new Map();
   let got = 0;
   for (const e of entries) {
     got += e.cents; per.get(e.prop).got += e.cents;
     types.set(ptypeOf(e), (types.get(ptypeOf(e)) || 0) + e.cents);
     const m = byMonth.get(e.ym) || { got: 0, undep: 0 }; m.got += e.cents; if (!e.dep) m.undep += e.cents; byMonth.set(e.ym, m);
   }
-  for (const e of inRange) per.get(e.prop).all += e.cents;   // owed counts every payment, whoever logged it
-  // every month the dates touch, so the report can be split by month
-  const mlist = [];
-  for (let d = new Date(f.getFullYear(), f.getMonth(), 1); iso(d) <= rep.to; d = new Date(d.getFullYear(), d.getMonth() + 1, 1)) mlist.push(d.getFullYear() + "-" + pad(d.getMonth() + 1));
-  const dueR = p => months ? mlist.reduce((a, k) => a + (dueOf(p, k) || 0), 0) : 0;
-  const due = P.reduce((a, p) => a + dueR(p), 0);
-  const exps = live("exp").filter(e => names.has(e.prop)).map(e => Object.assign({ date: e.ym + "-" + pad(e.day) }, e))
-    .filter(e => e.date >= rep.from && e.date <= rep.to && (rep.by === "all" || e.by === rep.by)).sort((a, b) => a.date.localeCompare(b.date));
-  return { P, names, entries, per, types, got, months, due, byMonth, mlist, dueR, exps };
+  // Still owed, the same everywhere: for each month, what was due minus what came in that month (never below 0)
+  const dueK = (p, k) => months && typeOk(itemType(p)) ? dueOf(p, k) || 0 : 0;
+  const owedM = (p, k) => Math.max(0, dueK(p, k) - (paidM.get(k + "|" + p.id) || 0));
+  const dueR = p => mlist.reduce((a, k) => a + dueK(p, k), 0);
+  const owedOf = p => months ? mlist.reduce((a, k) => a + owedM(p, k), 0) : 0;
+  const due = P.reduce((a, p) => a + dueR(p), 0), owed = P.reduce((a, p) => a + owedOf(p), 0);
+  const monthRows = mlist.map(k => { const m = byMonth.get(k) || { got: 0, undep: 0 }; return { k, due: P.reduce((a, p) => a + dueK(p, k), 0), got: m.got, left: P.reduce((a, p) => a + owedM(p, k), 0), undep: m.undep }; });
+  const exps = exps0.filter(e => names.has(e.prop) && inR(e) && (rep.by === "all" || e.by === rep.by)).sort(byDate);
+  return { P, names, entries, per, types, got, months, due, owed, byMonth, mlist, monthRows, dueR, owedOf, exps };
 }
 
 function reportsPage() {
@@ -976,7 +994,8 @@ function reportsPage() {
   const when = rep.from === rep.to ? nice(rep.from) : nice(rep.from) + " – " + nice(rep.to);
   const printed = new Date().toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
   const tableMode = !isRent && rep.view === "table", rentTable = isRent && rep.view === "table";
-  if ((tableMode || rentTable) && rep.preset !== "month") setPreset("month", parseIso(rep.from));
+  const yr = rep.from.slice(0, 4) !== rep.to.slice(0, 4);   // the dates cross a year end: labels get the year
+  const mName = k => MONTHS[k.slice(5) - 1] + (yr ? " " + k.slice(0, 4) : "");
   const controls = `<div class="noprint">
       <div class="kind" role="group" aria-label="Report type">
         <button type="button" data-k="atm" class="atm" aria-pressed="${!isRent}">ATM report</button>
@@ -986,7 +1005,7 @@ function reportsPage() {
         <button type="button" data-v="summary" aria-pressed="${rep.view !== "table"}">Summary</button>
         <button type="button" data-v="table" aria-pressed="${rep.view === "table"}">${isRent ? "Monthly sheet" : "Monthly table"}</button>
       </div>
-      ${tableMode || rentTable ? `<div class="mpick"><button type="button" id="rprev" aria-label="Previous month">‹</button><span>${monthName(rep.from.slice(0, 7))}</span><button type="button" id="rnext" aria-label="Next month">›</button></div>` : `<div class="presets" role="group" aria-label="Report period">
+      ${tableMode || rentTable ? `<div class="mpick"><button type="button" id="rprev" aria-label="Previous month">‹</button><span>${monthName(rep.tm)}</span><button type="button" id="rnext" aria-label="Next month">›</button></div>` : `<div class="presets" role="group" aria-label="Report period">
         ${[["day", "Day"], ["week", "Week"], ["month", "Month"], ["custom", "Pick dates"]].map(([k, t]) => `<button type="button" data-p="${k}" aria-pressed="${rep.preset === k}">${t}</button>`).join("")}
       </div>
       <div class="range">
@@ -999,8 +1018,8 @@ function reportsPage() {
       <select id="rprop"><option value="all">All items together</option>${props().map(p => `<option value="${esc(p.id)}"${p.id === rep.prop ? " selected" : ""}>${esc(p.name)}</option>`).join("")}</select>
       <label for="rpt">Type</label>
       <select id="rpt"><option value="all">All types</option>${[...PTYPES, "Other"].map(t => `<option${rep.ptype === t ? " selected" : ""}>${t}</option>`).join("")}</select>
-      <label for="rby">Done by</label>
-      <select id="rby"><option value="all">Everyone</option>${PEOPLE.map(n => `<option${rep.by === n ? " selected" : ""}>${n}</option>`).join("")}</select>`
+      ${rentTable ? "" : `<label for="rby">Done by</label>
+      <select id="rby"><option value="all">Everyone</option>${PEOPLE.map(n => `<option${rep.by === n ? " selected" : ""}>${n}</option>`).join("")}</select>`}`
       : `<label for="rloc">Location</label>
       <select id="rloc"><option value="all">All locations together</option>${locs().map(l => `<option value="${esc(l.id)}"${l.id === rep.loc ? " selected" : ""}>${esc(l.name)}</option>`).join("")}</select>
       <label for="rby">Done by</label>
@@ -1014,7 +1033,7 @@ function reportsPage() {
 
   if (tableMode) {
     // Her paper layout: locations across, days 1–31 down, beginning balance on top, commission (check # and amount) at the bottom
-    const k = rep.from.slice(0, 7), n = daysIn(k), mon = monthName(k);
+    const k = rep.tm, n = daysIn(k), mon = monthName(k);
     const L = locs().filter(l => rep.loc === "all" || l.id === rep.loc);
     const cell = new Map();
     for (const e of live("atm")) {
@@ -1045,35 +1064,37 @@ function reportsPage() {
       const rows = [["Month: " + mon], ["Locations", ...L.map(l => l.name)], ["Beginning balance", ...L.map(l => { const v = startOf(k, l.id); return v === null ? "" : plain(v); })], ["Cash added / wd"]];
       for (let d = 1; d <= n; d++) rows.push([String(d), ...L.map(l => { const c = cell.get(l.id + "|" + d); return !c ? "" : [c.add ? plain(c.add) : "", c.out ? "wd " + plain(c.out) : ""].filter(Boolean).join(" / "); })]);
       rows.push(["Total added", ...T.map(t => plain(t.add))], ["Total wd", ...T.map(t => plain(t.out))]);
-      rows.push(["Commission check #", ...L.map(l => commChk(k, l.id))], ["Commission amount", ...L.map(l => { const v = commOf(k, l.id); return v === null ? "" : plain(v); })]);
+      rows.push(["Commission check #", ...L.map(l => chkCell(commChk(k, l.id)))], ["Commission amount", ...L.map(l => { const v = commOf(k, l.id); return v === null ? "" : plain(v); })]);
       return csv(rows);
     };
   } else if (!isRent) {
     const R = reportData(), one = rep.loc !== "all";
     const who = (one ? (R.L[0] || {}).name || "" : "All ATM locations") + (rep.by === "all" ? "" : " · done by " + rep.by);
-    const firstsHtml = R.firsts.map(f => `<div class="wide"><div class="k">Balance on ${MONTHS[f.k.slice(5) - 1]} 1st${one ? "" : ` (${f.have} of ${R.L.length} entered)`}</div><div class="v">${money(f.total)}</div></div>`).join("");
+    // balances and commissions aren't by person: with a Done by filter they say "(everyone)"
+    const all = rep.by === "all" ? "" : " (everyone)", firstK = k => `Balance on ${MONTHS[k.slice(5) - 1]} 1st${yr ? ", " + k.slice(0, 4) : ""}`;
+    const firstsHtml = R.firsts.map(f => `<div class="wide"><div class="k">${firstK(f.k)}${one ? "" : ` (${f.have} of ${R.L.length} entered)`}${all}</div><div class="v">${one && !f.have ? "not entered" : money(f.total)}</div></div>`).join("");
     body = `<div class="ptitle"><span class="tag atm">ATM report</span><h2>${esc(who)}</h2><p class="rtitle">${esc(when)}</p><p class="note printonly">Printed ${esc(printed)}</p></div>
     <div class="board">
       ${firstsHtml}
       <div><div class="k">Cash added</div><div class="v y">${money(R.add)}</div></div>
       <div><div class="k">Withdrawal from bank</div><div class="v">${money(R.out)}</div></div>
-      ${R.firsts.length ? `<div class="wide"><div class="k">Store commission (${R.firsts.map(f => MONTHS[f.k.slice(5) - 1]).join(", ")})</div><div class="v">${money(R.comm)}</div></div>` : ""}
+      ${R.firsts.length ? `<div class="wide"><div class="k">Store commission (${R.firsts.map(f => mName(f.k)).join(", ")})${all}</div><div class="v">${money(R.comm)}</div></div>` : ""}
     </div>
     <h3>Day by day</h3>
     ${R.days.size ? `<table class="t"><thead><tr><th>Day</th><th>Cash added</th><th>Withdrawal from bank</th></tr></thead><tbody>
-      ${[...R.days.entries()].map(([d, x]) => `<tr><td>${niceDay(d)}<br><span class="note">${x.list.map(e => (one ? "" : esc(R.names.get(e.loc))) + (one ? esc(e.by || "") : byTxt(e))).filter((v, i, a) => v && a.indexOf(v) === i).join(", ")}</span></td><td class="in">${x.add ? money(x.add) : ""}</td><td class="out">${x.out ? money(x.out) : ""}</td></tr>`).join("")}
+      ${[...R.days.entries()].map(([d, x]) => `<tr><td>${niceDay(d, yr)}<br><span class="note">${x.list.map(e => (one ? "" : esc(R.names.get(e.loc))) + (one ? esc(e.by || "") : byTxt(e))).filter((v, i, a) => v && a.indexOf(v) === i).join(", ")}</span></td><td class="in">${x.add ? money(x.add) : ""}</td><td class="out">${x.out ? money(x.out) : ""}</td></tr>`).join("")}
       </tbody><tfoot><tr><td>Total</td><td>${money(R.add)}</td><td>${money(R.out)}</td></tr></tfoot></table>`
       : `<p class="note">Nothing was added or withdrawn in these dates.</p>`}
     ${one ? "" : `<h3>By location</h3>
-    <table class="t"><thead><tr><th>Location</th><th>Cash added</th><th>Withdrawal from bank</th>${R.firsts.length ? "<th>Commission</th>" : ""}</tr></thead><tbody>
+    <div class="xwrap"><table class="t"><thead><tr><th>Location</th><th>Cash added</th><th>Withdrawal from bank</th>${R.firsts.length ? "<th>Commission</th>" : ""}</tr></thead><tbody>
       ${R.L.map(l => { const x = R.per.get(l.id); return `<tr><td>${esc(l.name)}</td><td>${x.add ? money(x.add) : "—"}</td><td>${x.out ? money(x.out) : "—"}</td>${R.firsts.length ? `<td>${x.comm ? money(x.comm) : "—"}</td>` : ""}</tr>`; }).join("")}
-    </tbody><tfoot><tr><td>Total</td><td>${money(R.add)}</td><td>${money(R.out)}</td>${R.firsts.length ? `<td>${money(R.comm)}</td>` : ""}</tr></tfoot></table>`}`;
+    </tbody><tfoot><tr><td>Total</td><td>${money(R.add)}</td><td>${money(R.out)}</td>${R.firsts.length ? `<td>${money(R.comm)}</td>` : ""}</tr></tfoot></table></div>`}`;
     file = `atm-report-${rep.from}_to_${rep.to}.csv`;
     makeCsv = () => {
       const rows = [["ATM report", who, when], []];
-      for (const f of R.firsts) rows.push(["Balance on " + MONTHS[f.k.slice(5) - 1] + " 1st", "", plain(f.total)]);
+      for (const f of R.firsts) rows.push([firstK(f.k) + all, "", one && !f.have ? "" : plain(f.total)]);
       rows.push(["Cash added", "", plain(R.add)], ["Withdrawal from bank", "", plain(R.out)]);
-      if (R.firsts.length) rows.push(["Store commission", "", plain(R.comm)]);
+      if (R.firsts.length) rows.push(["Store commission" + all, "", plain(R.comm)]);
       rows.push([], ["Date", "Location", "Type", "Amount", "Done by"]);
       for (const e of R.entries) rows.push([mdy(e.ym, e.day), R.names.get(e.loc), e.type === "in" ? "Cash added" : "Withdrawal from bank", plain(e.cents), e.by || ""]);
       if (!one) { rows.push([], ["Location", "Cash added", "Withdrawal from bank", "Store commission"]); for (const l of R.L) { const x = R.per.get(l.id); rows.push([l.name, plain(x.add), plain(x.out), plain(x.comm)]); } }
@@ -1081,7 +1102,7 @@ function reportsPage() {
     };
   } else if (rentTable) {
     // Her monthly sheet: each item, amount due, Paid Y/N (automatic), Deposited Y/N and which account
-    const k = rep.from.slice(0, 7), mon = monthName(k);
+    const k = rep.tm, mon = monthName(k);
     const typeOk = p => rep.ptype === "all" || (rep.ptype === "Other" ? !PTYPES.includes(itemType(p)) : itemType(p) === rep.ptype);
     const P = propsIn(k).filter(p => (rep.prop === "all" || p.id === rep.prop) && typeOk(p));
     const rows = P.map(p => ({ p, s: rentSums(k, p), x: expenses(k, p.id) })), hasShares = true, hasExp = true;
@@ -1099,73 +1120,74 @@ function reportsPage() {
     makeCsv = () => {
       const out = [[mon], ["Item", "Type", "Amount due", "Paid Y/N", "Amount paid", "Deposited Y/N", "Cash / bank account", "Shareholders", "Additional expenses", "Expense details"]];
       for (const { p, s, x } of rows) out.push([p.name, itemType(p), s.due === null ? "" : plain(s.due), s.status === "paid" ? "Y" : s.status === "part" ? "Part" : "N", plain(s.got), s.dep === "yes" ? "Y" : s.dep === "part" ? "Part" : s.dep === "no" ? "N" : "", s.accts.join("; "), shareList(p, k, s.due).map(x => `${x.name} ${x.pct}% ${plain(x.amt)}`).join("; "), x.length ? plain(x.reduce((a, e) => a + e.cents, 0)) : "", x.map(e => `${plain(e.cents)} ${e.desc || ""}`).join("; ")]);
-      out.push(["Total", "", plain(T.due), "", plain(T.got)]);
+      out.push(["Total", "", plain(T.due), "", plain(T.got), "", "", "", plain(rows.reduce((a, r) => a + xsum(r), 0))]);
       return csv(out);
     };
   } else {
     const R = rentReportData(), one = rep.prop !== "all";
-    const who = (one ? (R.P[0] || {}).name || "" : "All items") + (rep.ptype === "all" ? "" : " · " + rep.ptype) + (rep.by === "all" ? "" : " · done by " + rep.by);
-    const owedOf = p => Math.max(0, R.dueR(p) - R.per.get(p.id).all);
-    const owed = R.P.reduce((a, p) => a + owedOf(p), 0);
+    const who = (one ? (R.P[0] || props().find(p => p.id === rep.prop) || {}).name || "" : "All items") + (rep.ptype === "all" ? "" : " · " + rep.ptype) + (rep.by === "all" ? "" : " · done by " + rep.by);
     const tags = e => `<span class="ptag">${esc(ptypeOf(e))}</span>${e.by ? ` <span class="by p-${esc(e.by.toLowerCase())}">${esc(e.by)}</span>` : ""}${e.acct ? ` <span class="acct">${esc(e.acct)}</span>` : ""}${e.dep ? ` <span class="dep yes">Deposited</span>` : ` <span class="dep no">Not deposited</span>`}`;
-    // owed per month: each month's due minus what came in that month
-    const monthRow = k => { const due = R.P.reduce((a, p) => a + (dueOf(p, k) || 0), 0), got = R.P.reduce((a, p) => a + payments(k, p.id).reduce((x, e) => x + e.cents, 0), 0), m = R.byMonth.get(k) || { got: 0, undep: 0 }; return { k, due, got: m.got, left: R.P.reduce((a, p) => a + Math.max(0, (dueOf(p, k) || 0) - payments(k, p.id).reduce((x, e) => x + e.cents, 0)), 0), undep: m.undep, all: got }; };
-    const months = R.mlist.map(monthRow);
+    const months = R.monthRows, xsum = R.exps.reduce((a, e) => a + e.cents, 0);
     body = `<div class="ptitle"><span class="tag rent">Payments report</span><h2>${esc(who)}</h2><p class="rtitle">${esc(when)}</p><p class="note printonly">Printed ${esc(printed)}</p></div>
     <div class="board rent">
       <div class="wide"><div class="k">Total received</div><div class="v y">${money(R.got)}</div></div>
-      ${R.months ? `<div><div class="k">Due</div><div class="v">${money(R.due)}</div></div><div><div class="k">Still owed</div><div class="v">${money(owed)}</div></div>` : ""}
+      ${R.months ? `<div><div class="k">Due</div><div class="v">${money(R.due)}</div></div><div><div class="k">Still owed</div><div class="v">${money(R.owed)}</div></div>` : ""}
     </div>
     ${R.months ? "" : `<p class="note">Amounts due and still owed show when the dates cover whole months (tap Month).</p>`}
     ${months.length > 1 || R.months ? `<h3>By month</h3>
-    <table class="t"><thead><tr><th>Month</th>${R.months ? "<th>Due</th>" : ""}<th>Received</th>${R.months ? "<th>Still owed</th>" : ""}<th>Not deposited</th></tr></thead><tbody>
+    <div class="xwrap"><table class="t"><thead><tr><th>Month</th>${R.months ? "<th>Due</th>" : ""}<th>Received</th>${R.months ? "<th>Still owed</th>" : ""}<th>Not deposited</th></tr></thead><tbody>
       ${months.map(m => `<tr><td>${monthName(m.k)}</td>${R.months ? `<td>${money(m.due)}</td>` : ""}<td>${money(m.got)}</td>${R.months ? `<td class="${m.left ? "out" : ""}">${money(m.left)}</td>` : ""}<td>${m.undep ? money(m.undep) : "—"}</td></tr>`).join("")}
-    </tbody><tfoot><tr><td>Total</td>${R.months ? `<td>${money(R.due)}</td>` : ""}<td>${money(R.got)}</td>${R.months ? `<td>${money(months.reduce((a, m) => a + m.left, 0))}</td>` : ""}<td>${money(months.reduce((a, m) => a + m.undep, 0))}</td></tr></tfoot></table>` : ""}
+    </tbody><tfoot><tr><td>Total</td>${R.months ? `<td>${money(R.due)}</td>` : ""}<td>${money(R.got)}</td>${R.months ? `<td>${money(R.owed)}</td>` : ""}<td>${money(months.reduce((a, m) => a + m.undep, 0))}</td></tr></tfoot></table></div>` : ""}
     ${rep.ptype === "all" && R.types.size ? `<h3>By payment type</h3>
     <table class="t"><thead><tr><th>Type</th><th>Received</th></tr></thead><tbody>
       ${[...R.types.entries()].map(([t, c]) => `<tr><td>${esc(t)}</td><td>${money(c)}</td></tr>`).join("")}
     </tbody><tfoot><tr><td>Total</td><td>${money(R.got)}</td></tr></tfoot></table>` : ""}
     <h3>Payments, day by day</h3>
     ${R.entries.length ? `<table class="t"><thead><tr><th>Day</th><th class="l">${one ? "Details" : "Item"}</th><th>Amount</th></tr></thead><tbody>
-      ${R.entries.map(e => `<tr><td>${niceDay(e.date)}</td><td class="l">${one ? "" : esc(R.names.get(e.prop)) + "<br>"}${tags(e)}</td><td class="in">${money(e.cents)}</td></tr>`).join("")}
+      ${R.entries.map(e => `<tr><td>${niceDay(e.date, yr)}</td><td class="l">${one ? "" : esc(R.names.get(e.prop)) + "<br>"}${tags(e)}</td><td class="in">${money(e.cents)}</td></tr>`).join("")}
       </tbody><tfoot><tr><td>Total</td><td></td><td>${money(R.got)}</td></tr></tfoot></table>`
       : `<p class="note">No payments in these dates.</p>`}
-    ${one ? "" : `<h3>By item</h3>
-    <table class="t"><thead><tr><th>Item</th>${R.months ? "<th>Due</th>" : ""}<th>Received</th>${R.months ? "<th>Owed</th>" : ""}<th class="l">Additional expenses</th></tr></thead><tbody>
-      ${R.P.map(p => `<tr><td>${esc(p.name)}</td>${R.months ? `<td>${R.dueR(p) ? money(R.dueR(p)) : "—"}</td>` : ""}<td>${R.per.get(p.id).got ? money(R.per.get(p.id).got) : "—"}</td>${R.months ? `<td class="${owedOf(p) ? "out" : ""}">${R.dueR(p) ? (owedOf(p) ? money(owedOf(p)) : "Paid") : "—"}</td>` : ""}<td class="l sh">${R.exps.filter(e => e.prop === p.id).map(e => `<span>${money(e.cents)} · ${esc(e.desc || "")}</span>`).join("")}</td></tr>`).join("")}
-    </tbody><tfoot><tr><td>Total</td>${R.months ? `<td>${money(R.due)}</td>` : ""}<td>${money(R.got)}</td>${R.months ? `<td>${money(owed)}</td>` : ""}<td class="l">${money(R.exps.reduce((a, e) => a + e.cents, 0))}</td></tr></tfoot></table>`}`;
+    ${one ? (R.exps.length ? `<h3>Additional expenses</h3>
+    <table class="t"><thead><tr><th>Day</th><th class="l">Description</th><th>Amount</th></tr></thead><tbody>
+      ${R.exps.map(e => `<tr><td>${niceDay(e.date, yr)}</td><td class="l">${esc(e.desc || "")}${e.by ? ` <span class="by p-${esc(e.by.toLowerCase())}">${esc(e.by)}</span>` : ""}</td><td class="out">${money(e.cents)}</td></tr>`).join("")}
+      </tbody><tfoot><tr><td>Total</td><td></td><td>${money(xsum)}</td></tr></tfoot></table>` : "") : `<h3>By item</h3>
+    <div class="xwrap"><table class="t"><thead><tr><th>Item</th>${R.months ? "<th>Due</th>" : ""}<th>Received</th>${R.months ? "<th>Owed</th>" : ""}<th class="l">Additional expenses</th></tr></thead><tbody>
+      ${R.P.map(p => `<tr><td>${esc(p.name)}</td>${R.months ? `<td>${R.dueR(p) ? money(R.dueR(p)) : "—"}</td>` : ""}<td>${R.per.get(p.id).got ? money(R.per.get(p.id).got) : "—"}</td>${R.months ? `<td class="${R.owedOf(p) ? "out" : ""}">${R.dueR(p) ? (R.owedOf(p) ? money(R.owedOf(p)) : "Paid") : "—"}</td>` : ""}<td class="l sh">${R.exps.filter(e => e.prop === p.id).map(e => `<span>${money(e.cents)} · ${esc(e.desc || "")}</span>`).join("")}</td></tr>`).join("")}
+    </tbody><tfoot><tr><td>Total</td>${R.months ? `<td>${money(R.due)}</td>` : ""}<td>${money(R.got)}</td>${R.months ? `<td>${money(R.owed)}</td>` : ""}<td class="l">${money(xsum)}</td></tr></tfoot></table></div>`}`;
     file = `payments-report-${rep.from}_to_${rep.to}.csv`;
     makeCsv = () => {
       const rows = [["Payments report", who, when], [], ["Total received", "", plain(R.got)]];
-      if (R.months) rows.push(["Due", "", plain(R.due)], ["Still owed", "", plain(owed)]);
+      if (R.months) rows.push(["Due", "", plain(R.due)], ["Still owed", "", plain(R.owed)]);
       rows.push([], ["Month", "Due", "Received", "Still owed", "Not deposited"]);
       for (const m of months) rows.push([monthName(m.k), R.months ? plain(m.due) : "", plain(m.got), R.months ? plain(m.left) : "", plain(m.undep)]);
       if (rep.ptype === "all") { rows.push([], ["Payment type", "Received"]); for (const [t, c] of R.types) rows.push([t, plain(c)]); }
       rows.push([], ["Date", "Item", "Payment type", "Amount", "Done by", "Deposited", "Cash / bank account"]);
       for (const e of R.entries) rows.push([mdy(e.ym, e.day), R.names.get(e.prop), ptypeOf(e), plain(e.cents), e.by || "", e.dep ? "Y" : "N", e.acct || ""]);
-      if (R.exps.length) { rows.push([], ["Date", "Item", "Additional expense", "Amount"]); for (const e of R.exps) rows.push([mdy(e.ym, e.day), R.names.get(e.prop), e.desc || "", plain(e.cents)]); }
+      if (R.exps.length) { rows.push([], ["Date", "Item", "Additional expense", "Amount", "Done by"]); for (const e of R.exps) rows.push([mdy(e.ym, e.day), R.names.get(e.prop), e.desc || "", plain(e.cents), e.by || ""]); }
       rows.push([], ["Item", "Received", "Due", "Still owed"]);
-      for (const p of R.P) rows.push([p.name, plain(R.per.get(p.id).got), R.dueR(p) ? plain(R.dueR(p)) : "", R.dueR(p) ? plain(owedOf(p)) : ""]);
+      for (const p of R.P) rows.push([p.name, plain(R.per.get(p.id).got), R.dueR(p) ? plain(R.dueR(p)) : "", R.dueR(p) ? plain(R.owedOf(p)) : ""]);
       return csv(rows);
     };
   }
   main.innerHTML = `<div class="${isRent ? "rentpage " : ""}report"><h2 class="noprint">Reports</h2>${controls}${body}</div>`;
   main.querySelectorAll("[data-k]").forEach(b => b.onclick = () => { rep.kind = b.dataset.k; render(); });
-  main.querySelectorAll("[data-v]").forEach(b => b.onclick = () => { rep.view = b.dataset.v; render(); });
+  main.querySelectorAll("[data-v]").forEach(b => b.onclick = () => { if (b.dataset.v === "table" && rep.view !== "table") rep.tm = rep.from.slice(0, 7); rep.view = b.dataset.v; render(); });
   document.body.classList.toggle("wide-print", tableMode || rentTable);
   main.querySelectorAll("[data-p]").forEach(b => b.onclick = () => {
     if (b.dataset.p === "custom") { rep.preset = "custom"; render(); $("#rf1").focus(); return; }
     setPreset(b.dataset.p); render();
   });
-  const dates = () => {
-    let f = $("#rf1").value, t = $("#rf2").value;
-    if (!f || !t) return;
-    if (f > t) [f, t] = [t, f];
-    rep.from = f; rep.to = t; rep.preset = f === t ? "day" : "custom"; render();
+  // From moved past To pulls To along (and the other way round); the dates are never swapped
+  const dates = which => {
+    const v = $(which === "from" ? "#rf1" : "#rf2").value;
+    if (!v) return;
+    if (which === "from") { rep.from = v; if (rep.to < v) rep.to = v; } else { rep.to = v; if (rep.from > v) rep.from = v; }
+    rep.preset = rep.from === rep.to ? "day" : "custom"; render();
   };
-  if ($("#rf1")) { $("#rf1").onchange = dates; $("#rf2").onchange = dates; }
-  $("#rprev").onclick = () => { shiftRange(-1); render(); };
-  $("#rnext").onclick = () => { shiftRange(1); render(); };
+  if ($("#rf1")) { $("#rf1").onchange = () => dates("from"); $("#rf2").onchange = () => dates("to"); }
+  const step = d => { if (tableMode || rentTable) rep.tm = addMonths(rep.tm, d); else shiftRange(d); render(); };
+  $("#rprev").onclick = () => step(-1);
+  $("#rnext").onclick = () => step(1);
   if ($("#rloc")) $("#rloc").onchange = ev => { rep.loc = ev.target.value; render(); };
   if ($("#rby")) $("#rby").onchange = ev => { rep.by = ev.target.value; render(); };
   if ($("#rpt")) $("#rpt").onchange = ev => { rep.ptype = ev.target.value; render(); };
@@ -1175,16 +1197,23 @@ function reportsPage() {
 }
 
 // ---------- spreadsheets and backup ----------
-function csvCell(v) { v = String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
+// Text Excel would run as a formula (starting = + - @) gets a ' in front, unless it's a plain number like -12.50
+function csvCell(v) {
+  if (v && v.raw) v = v.raw;   // ="000451" keeps a check number exactly as typed
+  else { v = String(v); if (/^[=+\-@\t\r]/.test(v) && !/^-?\d+(\.\d+)?$/.test(v)) v = "'" + v; }
+  return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
+}
 function csv(rows) { return rows.map(r => r.map(csvCell).join(",")).join("\r\n"); }
 const plain = c => (c / 100).toFixed(2);
 const mdy = (k, d) => { const [y, m] = k.split("-"); return `${m}/${pad(d)}/${y}`; };
+// check numbers with leading zeros or over 15 digits would be changed by Excel
+const chkCell = c => { c = String(c || ""); return /^\d+$/.test(c) && (c[0] === "0" || c.length > 15) ? { raw: `="${c}"` } : c; };
 
 function monthCsv(k) {
-  const rows = [["Location", "Balance on 1st", "Cash added", "Withdrawal from bank", "Store commission"]], T = [0, 0, 0, 0];
+  const rows = [["Location", "Balance on 1st", "Cash added", "Withdrawal from bank", "Store commission", "Check #"]], T = [0, 0, 0, 0];
   for (const l of locs()) {
     const s = sums(k, l.id);
-    rows.push([l.name, s.start === null ? "" : plain(s.start), plain(s.add), plain(s.out), s.comm === null ? "" : plain(s.comm)]);
+    rows.push([l.name, s.start === null ? "" : plain(s.start), plain(s.add), plain(s.out), s.comm === null ? "" : plain(s.comm), chkCell(commChk(k, l.id))]);
     T[0] += s.start || 0; T[1] += s.add; T[2] += s.out; T[3] += s.comm || 0;
   }
   rows.push(["ALL LOCATIONS", ...T.map(plain)], [], ["Date", "Location", "Type", "Amount", "Done by"]);
@@ -1192,27 +1221,35 @@ function monthCsv(k) {
   return csv(rows);
 }
 function rentCsv(k) {
-  const rows = [[monthName(k)], ["Item", "Type", "Amount due", "Paid Y/N", "Amount paid", "Still owed", "Deposited Y/N", "Cash / bank account"]];
-  for (const p of propsIn(k)) { const s = rentSums(k, p); rows.push([p.name, itemType(p), s.due === null ? "" : plain(s.due), s.status === "paid" ? "Y" : s.status === "part" ? "Part" : "N", plain(s.got), plain(s.left), s.dep === "yes" ? "Y" : s.dep === "part" ? "Part" : s.dep === "no" ? "N" : "", s.accts.join("; ")]); }
+  const rows = [[monthName(k)], ["Item", "Type", "Amount due", "Paid Y/N", "Amount paid", "Still owed", "Deposited Y/N", "Cash / bank account", "Shareholders", "Additional expenses", "Expense details"]];
+  const T = { due: 0, got: 0, left: 0, x: 0 }, P = propsIn(k);
+  for (const p of P) {
+    const s = rentSums(k, p), X = expenses(k, p.id), x = X.reduce((a, e) => a + e.cents, 0);
+    T.due += s.due || 0; T.got += s.got; T.left += s.left; T.x += x;
+    rows.push([p.name, itemType(p), s.due === null ? "" : plain(s.due), s.status === "paid" ? "Y" : s.status === "part" ? "Part" : "N", plain(s.got), plain(s.left), s.dep === "yes" ? "Y" : s.dep === "part" ? "Part" : s.dep === "no" ? "N" : "", s.accts.join("; "),
+      shareList(p, k, s.due).map(h => `${h.name} ${h.pct}% ${plain(h.amt)}`).join("; "), X.length ? plain(x) : "", X.map(e => `${plain(e.cents)} ${e.desc || ""}`).join("; ")]);
+  }
+  rows.push(["Total", "", plain(T.due), "", plain(T.got), plain(T.left), "", "", "", plain(T.x)]);
   rows.push([], ["Date", "Item", "Payment type", "Amount", "Done by", "Deposited", "Cash / bank account"]);
-  for (const p of propsIn(k)) for (const e of payments(k, p.id)) rows.push([mdy(k, e.day), p.name, ptypeOf(e), plain(e.cents), e.by || "", e.dep ? "Y" : "N", e.acct || ""]);
+  for (const p of P) for (const e of payments(k, p.id)) rows.push([mdy(k, e.day), p.name, ptypeOf(e), plain(e.cents), e.by || "", e.dep ? "Y" : "N", e.acct || ""]);
   return csv(rows);
 }
 function allCsv() {
-  const rows = [["Month", "Date", "Name", "Type", "Amount", "Done by"]];
+  const rows = [["Month", "Date", "Name", "Type", "Amount", "Done by", "Check #"]];
   const L = new Map(locs().map(l => [l.id, l.name])), P = new Map(props().map(p => [p.id, p.name]));
   const all = [];
   for (const it of live("start")) if (L.has(it.loc) && it.cents !== null) all.push([it.ym, 1, 0, L.get(it.loc), "ATM balance on 1st", it.cents]);
-  for (const it of live("comm")) if (L.has(it.loc) && it.cents !== null) all.push([it.ym, 1, 1, L.get(it.loc), "ATM store commission", it.cents]);
+  for (const it of live("comm")) if (L.has(it.loc) && it.cents !== null) all.push([it.ym, 1, 1, L.get(it.loc), "ATM store commission", it.cents, "", it.chk || ""]);
   for (const e of live("atm")) if (L.has(e.loc)) all.push([e.ym, e.day, e.at || 0, L.get(e.loc), e.type === "in" ? "ATM cash added" : "ATM withdrawal from bank", e.cents, e.by || ""]);
   for (const e of live("pay")) if (P.has(e.prop)) all.push([e.ym, e.day, e.at || 0, P.get(e.prop), "Payment: " + ptypeOf(e), e.cents, e.by || ""]);
+  for (const e of live("exp")) if (P.has(e.prop)) all.push([e.ym, e.day, e.at || 0, P.get(e.prop), "Additional expense: " + (e.desc || ""), e.cents, e.by || ""]);
   all.sort((a, b) => a[0].localeCompare(b[0]) || a[1] - b[1] || a[2] - b[2]);
-  for (const [k, d, , n, t, c, by] of all) rows.push([monthName(k), mdy(k, d), n, t, plain(c), by || ""]);
+  for (const [k, d, , n, t, c, by, chk] of all) rows.push([monthName(k), mdy(k, d), n, t, plain(c), by || "", chkCell(chk)]);
   return csv(rows);
 }
 // Share sheet on phones (save to Files, email it to yourself); plain download elsewhere.
 async function giveFile(name, text, type) {
-  const blob = new Blob([text], { type });
+  const blob = new Blob([type === "text/csv" ? "\uFEFF" + text : text], { type });   // the BOM tells Excel it's UTF-8
   try {
     const f = new File([blob], name, { type });
     if (navigator.canShare && navigator.canShare({ files: [f] })) { await navigator.share({ files: [f], title: name }); return true; }
