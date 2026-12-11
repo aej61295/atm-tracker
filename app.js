@@ -2,7 +2,7 @@
 // Every change is saved on this phone first, so it works with no signal. When syncing is set up and the family
 // account is signed in, changes are copied to Supabase and to the other phone. Money is kept in whole cents.
 "use strict";
-const APP_VERSION = "15";
+const APP_VERSION = "16";
 const KEY = "atm-tracker-v2", OLD_KEY = "atm-tracker-v1";
 const $ = s => document.querySelector(s);
 const main = $("#main");
@@ -72,6 +72,7 @@ function commChk(ym, loc) { const it = db.items["c|" + ym + "|" + loc]; return i
 function startOf(ym, loc) { const it = db.items["s|" + ym + "|" + loc]; return it && !it.del && it.cents !== null ? it.cents : null; }
 const byDay = (a, b) => a.day - b.day || (a.at || 0) - (b.at || 0);
 const atmEntries = (ym, loc) => live("atm").filter(e => e.ym === ym && e.loc === loc).sort(byDay);
+const expenses = (ym, prop) => live("exp").filter(e => e.ym === ym && e.prop === prop).sort(byDay);
 const payments = (ym, prop) => live("pay").filter(e => e.ym === ym && e.prop === prop).sort(byDay);
 
 const now = new Date();
@@ -259,9 +260,9 @@ function locPage(id) {
   const list = atmEntries(ym, id).map(e =>
     `<li><span class="d">${mon.slice(0, 3)} ${e.day}</span>
       <span class="a ${e.type}">${e.type === "in" ? "+" : "−"}${money(e.cents)}${e.by ? `<span class="by p-${esc(e.by.toLowerCase())}">${esc(e.by)}</span>` : ""}</span>
-      <button type="button" data-del="${esc(e.id)}" aria-label="Delete ${money(e.cents)} on day ${e.day}">Delete</button></li>`).join("");
+      <span class="acts3"><button type="button" data-edit="${esc(e.id)}">Edit</button><button type="button" data-del="${esc(e.id)}" aria-label="Delete ${money(e.cents)} on day ${e.day}">Delete</button></span></li>`).join("");
   main.innerHTML = `<a class="back" href="#atm">‹ All ATM locations</a>
-    <span class="tag atm">ATM</span><h2>${esc(l.name)}</h2>
+    <span class="tag atm">ATM</span>${titleHtml(l.name)}
     <div class="board">
       <div class="wide"><div class="k">Balance on the 1st</div><div class="v">${s.start === null ? "—" : money(s.start)}</div></div>
       <div><div class="k">Cash added</div><div class="v y">${money(s.add)}</div></div>
@@ -335,6 +336,7 @@ function locPage(id) {
     document.activeElement.blur(); render();
     toast((type === "in" ? "Added " : "Withdrawal from bank ") + money(c) + " saved", () => remove(eid));
   };
+  bindQuickEdits(id, l);
   main.querySelectorAll("[data-del]").forEach(b => b.onclick = () => {
     const eid = b.dataset.del, gone = db.items[eid];
     remove(eid); render();
@@ -406,10 +408,10 @@ function propPage(id) {
   const s = rentSums(ym, p), mon = MONTHS[ym.slice(5) - 1], A = accounts();
   const list = payments(ym, id).map(e =>
     `<li><span class="d">${mon.slice(0, 3)} ${e.day}</span><span class="a in">+${money(e.cents)}<span class="tags"><span class="ptag">${esc(ptypeOf(e))}</span>${e.by ? `<span class="by p-${esc(e.by.toLowerCase())}">${esc(e.by)}</span>` : ""}${e.acct ? `<span class="acct">${esc(e.acct)}</span>` : ""}<span class="dep ${e.dep ? "yes" : "no"}">${e.dep ? "Deposited" : "Not deposited"}</span></span></span>
-      <span class="acts3">${e.dep ? "" : `<button type="button" data-dep="${esc(e.id)}">Mark deposited</button>`}<button type="button" data-del="${esc(e.id)}" aria-label="Delete ${money(e.cents)} on day ${e.day}">Delete</button></span></li>`).join("");
+      <span class="acts3">${e.dep ? "" : `<button type="button" data-dep="${esc(e.id)}">Mark deposited</button>`}<button type="button" data-edit="${esc(e.id)}">Edit</button><button type="button" data-del="${esc(e.id)}" aria-label="Delete ${money(e.cents)} on day ${e.day}">Delete</button></span></li>`).join("");
   const otherType = PTYPES.includes(p.ptype || "Rent") ? "" : p.ptype;
   main.innerHTML = `<div class="rentpage"><a class="back" href="#rent">‹ All items</a>
-    <span class="tag rent">${esc(p.ptype || "Rent")}</span><h2>${esc(p.name)}</h2>
+    <span class="tag rent">${esc(p.ptype || "Rent")}</span>${titleHtml(p.name)}
     <div class="board rent">
       <div><div class="k">Due each month</div><div class="v">${s.due ? money(s.due) : "—"}</div></div>
       <div><div class="k">Paid in ${mon}</div><div class="v y">${money(s.got)}</div></div>
@@ -438,6 +440,23 @@ function propPage(id) {
 
     <h3>Payments in ${mon}</h3>
     ${list ? `<ul class="entries">${list}</ul>` : `<p class="note">No payments yet for ${monthName(ym)}.</p>`}
+
+    <h3>Additional expenses in ${mon}</h3>
+    <p class="note">Money paid out for this place or its tenant, like repairs or supplies.</p>
+    ${expenses(ym, id).length ? `<ul class="entries">${expenses(ym, id).map(e => `<li><span class="d">${mon.slice(0, 3)} ${e.day}</span><span class="a out">−${money(e.cents)}<span class="desc">${esc(e.desc || "")}</span></span>
+      <span class="acts3"><button type="button" data-edit="${esc(e.id)}">Edit</button><button type="button" data-del="${esc(e.id)}" aria-label="Delete expense ${money(e.cents)}">Delete</button></span></li>`).join("")}</ul>
+      <p class="note">Total: <b>${money(expenses(ym, id).reduce((a, e) => a + e.cents, 0))}</b></p>` : ""}
+    <form id="fexp">
+      <div class="two">
+        <div><label for="xamt">Amount</label><div class="money"><input id="xamt" inputmode="decimal" autocomplete="off" placeholder="0.00"></div></div>
+        <div><label for="xday">Day</label><input id="xday" type="number" inputmode="numeric" min="1" max="${daysIn(ym)}" value="${todayIn(ym)}"></div>
+      </div>
+      <label for="xdesc">Description</label><input id="xdesc" autocomplete="off" placeholder="e.g. Fixed the AC unit">
+      <button class="btn ghost" type="submit">Add expense</button>
+    </form>
+
+    <h3>Shareholders <span class="opt">(optional)</span></h3>
+    ${sharesHtml(p, s)}
 
     <h3>Item details</h3>
     <form id="fitem">
@@ -499,6 +518,18 @@ function propPage(id) {
     remove(eid); render();
     toast("Deleted " + money(gone.cents), () => put(eid, Object.assign({}, gone, { del: false })));
   });
+  bindQuickEdits(id, p);
+  bindShares(id, p);
+  $("#fexp").onsubmit = ev => {
+    ev.preventDefault();
+    const c = toCents($("#xamt").value), day = parseInt($("#xday").value, 10), desc = $("#xdesc").value.trim();
+    if (!c || c <= 0) { toast("Type an amount"); $("#xamt").focus(); return; }
+    if (!(day >= 1 && day <= daysIn(ym))) { toast("Pick a day from 1 to " + daysIn(ym)); return; }
+    if (!desc) { toast("Add a short description"); $("#xdesc").focus(); return; }
+    const eid = uid();
+    put(eid, { k: "exp", ym, prop: id, cents: c, day, desc, by: doneBy, at: Date.now() });
+    document.activeElement.blur(); render(); toast("Expense " + money(c) + " saved", () => remove(eid));
+  };
   $("#fitem").onsubmit = ev => {
     ev.preventDefault();
     const n = $("#name").value.trim(), v = $("#rent").value.trim(), c = v === "" ? null : toCents(v), t = $("#itype").value.trim() || "Rent";
@@ -513,6 +544,83 @@ function propPage(id) {
     remove(id); location.hash = "#rent";
     toast(p.name + " removed", () => put(id, Object.assign({}, base, { del: false })));
   };
+}
+
+// ---------- quick edits: rename in place, fix any entry right in the list ----------
+function titleHtml(name) {
+  return `<div class="ttl"><h2>${esc(name)}</h2><button type="button" class="pen" id="ren" aria-label="Rename">✎ Rename</button></div>`;
+}
+function bindQuickEdits(id, obj) {
+  const ren = $("#ren");
+  if (ren) ren.onclick = () => {
+    const box = ren.parentElement;
+    box.innerHTML = `<form class="qe"><input id="qname" value="${esc(obj.name)}" aria-label="Name" autocomplete="off"><button class="btn sm" type="submit">Save</button><button class="btn ghost sm" type="button" id="qcancel">Cancel</button></form>`;
+    $("#qname").focus(); $("#qname").select();
+    $("#qcancel").onclick = () => render();
+    box.querySelector("form").onsubmit = ev => {
+      ev.preventDefault();
+      const n = $("#qname").value.trim(); if (!n) return;
+      const { id: _, ...base } = obj; const before = Object.assign({}, db.items[id]);
+      put(id, Object.assign(base, { name: n })); document.activeElement.blur(); render(); toast("Renamed", () => put(id, before));
+    };
+  };
+  main.querySelectorAll("[data-edit]").forEach(b => b.onclick = () => {
+    const eid = b.dataset.edit, e = db.items[eid], li = b.closest("li"), isPay = e.k === "pay", isExp = e.k === "exp";
+    const A = ["Cash", ...accounts().filter(a => a !== "Cash")];
+    li.classList.add("editing");
+    li.innerHTML = `<form class="qe2">
+      <div class="two"><div><label>Amount</label><div class="money"><input name="amt" inputmode="decimal" value="${(e.cents / 100).toFixed(2)}"></div></div>
+      <div><label>Day</label><input name="day" type="number" inputmode="numeric" min="1" max="${daysIn(e.ym)}" value="${e.day}"></div></div>
+      ${isExp ? `<label>Description</label><input name="desc" value="${esc(e.desc || "")}">` : isPay ? `<label>Payment type</label><input name="ptype" list="qtypes" value="${esc(ptypeOf(e))}"><datalist id="qtypes">${PTYPES.map(t => `<option value="${t}">`).join("")}</datalist>`
+        : `<label>Type</label><select name="type"><option value="in"${e.type === "in" ? " selected" : ""}>Cash added</option><option value="out"${e.type === "out" ? " selected" : ""}>Withdrawal from bank</option></select>`}
+      <label>Done by</label><select name="by"><option value="">—</option>${PEOPLE.map(n => `<option${e.by === n ? " selected" : ""}>${n}</option>`).join("")}</select>
+      ${isPay ? `<div class="two"><div><label>Deposited?</label><select name="dep"><option value="1"${e.dep ? " selected" : ""}>Yes</option><option value=""${e.dep ? "" : " selected"}>Not yet</option></select></div>
+        <div><label>Cash / bank account</label><input name="acct" list="qaccts" value="${esc(e.acct || "")}" placeholder="optional"><datalist id="qaccts">${A.map(a => `<option value="${esc(a)}">`).join("")}</datalist></div></div>` : ""}
+      <div class="two"><button class="btn" type="submit">Save changes</button><button class="btn ghost" type="button" data-cancel>Cancel</button></div>
+    </form>`;
+    const f = li.querySelector("form");
+    f.querySelector("[data-cancel]").onclick = () => render();
+    f.amt.focus();
+    f.onsubmit = ev => {
+      ev.preventDefault();
+      const c = toCents(f.amt.value), day = parseInt(f.day.value, 10);
+      if (!c || c <= 0) { toast("Type an amount"); return; }
+      if (!(day >= 1 && day <= daysIn(e.ym))) { toast("Pick a day from 1 to " + daysIn(e.ym)); return; }
+      const { id: _, ...base } = Object.assign({}, e), before = Object.assign({}, e);
+      const upd = { cents: c, day, by: f.by.value };
+      if (isExp) upd.desc = f.desc.value.trim();
+      else if (isPay) Object.assign(upd, { ptype: f.ptype.value.trim() || "Rent", dep: !!f.dep.value, acct: f.acct.value.trim() });
+      else upd.type = f.type.value;
+      put(eid, Object.assign(base, upd)); document.activeElement.blur(); render(); toast("Changes saved", () => put(eid, before));
+    };
+  });
+}
+
+// ---------- shareholders on a rent item (name and %) ----------
+function shareList(p, cents) { return (p.shares || []).map(x => ({ name: x.name, pct: x.pct, amt: Math.round(cents * x.pct / 100) })); }
+function sharesHtml(p, s) {
+  const L = shareList(p, s.due || 0), tot = L.reduce((a, x) => a + x.pct, 0);
+  return `<p class="note">For places with owners who share the money. Each person's share is worked out from the amount due.</p>
+    <div id="shares">${L.map((x, i) => `<div class="shrow"><input aria-label="Shareholder name" value="${esc(x.name)}" data-sn="${i}" placeholder="Name"><div class="pct"><input aria-label="Percent" inputmode="decimal" value="${x.pct}" data-sp="${i}"><span>%</span></div><button type="button" class="x" data-sx="${i}" aria-label="Remove ${esc(x.name)}">×</button></div>`).join("")}</div>
+    <button type="button" class="btn ghost sm" id="shadd">+ Add shareholder</button>
+    ${L.length ? `<table class="t shtab"><thead><tr><th>Shareholder</th><th>%</th><th>Share of ${money(s.due || 0)}</th><th>Share of paid</th></tr></thead><tbody>
+      ${L.map(x => `<tr><td>${esc(x.name)}</td><td>${x.pct}%</td><td>${money(x.amt)}</td><td>${money(Math.round(s.got * x.pct / 100))}</td></tr>`).join("")}
+      </tbody><tfoot><tr><td>Total</td><td class="${tot === 100 ? "" : "out"}">${tot}%</td><td>${money(L.reduce((a, x) => a + x.amt, 0))}</td><td>${money(Math.round(s.got * tot / 100))}</td></tr></tfoot></table>
+      ${tot === 100 ? "" : `<p class="note out">The percentages add up to ${tot}%, not 100%.</p>`}` : ""}
+    <button type="button" class="btn ghost" id="shsave"${L.length ? "" : " hidden"}>Save shareholders</button>`;
+}
+function bindShares(id, p) {
+  const read = () => [...main.querySelectorAll(".shrow")].map(r => ({ name: r.querySelector("[data-sn]").value.trim(), pct: parseFloat(r.querySelector("[data-sp]").value) || 0 }));
+  const save = list => { const { id: _, ...base } = p, before = Object.assign({}, db.items[id]); put(id, Object.assign(base, { shares: list.filter(x => x.name) })); render(); toast("Shareholders saved", () => put(id, before)); };
+  $("#shadd").onclick = () => {
+    const box = $("#shares"), i = box.children.length;
+    box.insertAdjacentHTML("beforeend", `<div class="shrow"><input aria-label="Shareholder name" data-sn="${i}" placeholder="Name"><div class="pct"><input aria-label="Percent" inputmode="decimal" data-sp="${i}" placeholder="0"><span>%</span></div><button type="button" class="x" data-sx="${i}" aria-label="Remove">×</button></div>`);
+    box.lastElementChild.querySelector("input").focus();
+    $("#shsave").hidden = false;
+    box.lastElementChild.querySelector(".x").onclick = ev => ev.target.closest(".shrow").remove();
+  };
+  main.querySelectorAll("[data-sx]").forEach(b => b.onclick = () => { b.closest(".shrow").remove(); $("#shsave").hidden = false; });
+  $("#shsave").onclick = () => save(read());
 }
 
 // One-time setup: load her list of monthly items from a CSV file (Name, Type, Monthly amount).
@@ -616,7 +724,9 @@ function rentReportData() {
   for (let d = new Date(f.getFullYear(), f.getMonth(), 1); iso(d) <= rep.to; d = new Date(d.getFullYear(), d.getMonth() + 1, 1)) mlist.push(d.getFullYear() + "-" + pad(d.getMonth() + 1));
   const dueR = p => months ? mlist.reduce((a, k) => a + (dueOf(p, k) || 0), 0) : 0;
   const due = P.reduce((a, p) => a + dueR(p), 0);
-  return { P, names, entries, per, types, got, months, due, byMonth, mlist, dueR };
+  const exps = live("exp").filter(e => names.has(e.prop)).map(e => Object.assign({ date: e.ym + "-" + pad(e.day) }, e))
+    .filter(e => e.date >= rep.from && e.date <= rep.to && (rep.by === "all" || e.by === rep.by)).sort((a, b) => a.date.localeCompare(b.date));
+  return { P, names, entries, per, types, got, months, due, byMonth, mlist, dueR, exps };
 }
 
 function reportsPage() {
@@ -732,20 +842,21 @@ function reportsPage() {
     const k = rep.from.slice(0, 7), mon = monthName(k);
     const typeOk = p => rep.ptype === "all" || (rep.ptype === "Other" ? !PTYPES.includes(p.ptype || "Rent") : (p.ptype || "Rent") === rep.ptype);
     const P = props().filter(p => (rep.prop === "all" || p.id === rep.prop) && typeOk(p));
-    const rows = P.map(p => ({ p, s: rentSums(k, p) }));
+    const rows = P.map(p => ({ p, s: rentSums(k, p), x: expenses(k, p.id) })), hasShares = true, hasExp = true;
+    const xsum = r => r.x.reduce((a, e) => a + e.cents, 0);
     const yn = s => s.status === "paid" ? `<b class="yes">Y</b>` : s.status === "part" ? `<b class="part">Part</b>` : `<b class="no">N</b>`;
     const dyn = s => s.dep === "yes" ? `<b class="yes">Y</b>` : s.dep === "part" ? `<b class="part">Part</b>` : s.dep === "no" ? `<b class="no">N</b>` : "";
     const T = rows.reduce((a, r) => ({ due: a.due + (r.s.due || 0), got: a.got + r.s.got }), { due: 0, got: 0 });
     body = `<div class="ptitle"><span class="tag rent">Monthly sheet</span><h2>${esc(mon)}</h2><p class="note printonly">Printed ${esc(printed)}</p></div>
     <div class="xwrap"><table class="st2">
-      <thead><tr><th class="l">Item</th><th>Amount due</th><th>Paid<br>Y/N</th><th>Amount paid</th><th>Deposited<br>Y/N</th><th class="l">Cash / bank account</th></tr></thead>
-      <tbody>${rows.map(({ p, s }) => `<tr><td class="l">${esc(p.name)}<br><span class="ptag">${esc(p.ptype || "Rent")}</span></td><td>${s.due ? money(s.due) : "—"}</td><td class="c">${yn(s)}</td><td>${s.got ? money(s.got) : ""}</td><td class="c">${dyn(s)}</td><td class="l">${esc(s.accts.join(", "))}</td></tr>`).join("")}</tbody>
-      <tfoot><tr><td class="l">Total</td><td>${money(T.due)}</td><td></td><td>${money(T.got)}</td><td></td><td></td></tr></tfoot>
+      <thead><tr><th class="l">Item</th><th>Amount due</th><th>Paid<br>Y/N</th><th>Amount paid</th><th>Deposited<br>Y/N</th><th class="l">Cash / bank account</th>${hasShares ? `<th class="l">Shareholders</th>` : ""}${hasExp ? `<th class="l">Additional expenses</th>` : ""}</tr></thead>
+      <tbody>${rows.map(({ p, s, x }) => `<tr><td class="l">${esc(p.name)}<br><span class="ptag">${esc(p.ptype || "Rent")}</span></td><td>${s.due ? money(s.due) : "—"}</td><td class="c">${yn(s)}</td><td>${s.got ? money(s.got) : ""}</td><td class="c">${dyn(s)}</td><td class="l">${esc(s.accts.join(", "))}</td>${hasShares ? `<td class="l sh">${shareList(p, s.due || 0).map(x => `<span>${esc(x.name)} ${x.pct}% · ${money(x.amt)}</span>`).join("")}</td>` : ""}${hasExp ? `<td class="l sh">${x.map(e => `<span>${money(e.cents)} · ${esc(e.desc || "")}</span>`).join("")}</td>` : ""}</tr>`).join("")}</tbody>
+      <tfoot><tr><td class="l">Total</td><td>${money(T.due)}</td><td></td><td>${money(T.got)}</td><td></td><td></td>${hasShares ? "<td></td>" : ""}${hasExp ? `<td class="l">${money(rows.reduce((a, r) => a + xsum(r), 0))}</td>` : ""}</tr></tfoot>
     </table></div>`;
     file = `monthly-sheet-${k}.csv`;
     makeCsv = () => {
-      const out = [[mon], ["Item", "Type", "Amount due", "Paid Y/N", "Amount paid", "Deposited Y/N", "Cash / bank account"]];
-      for (const { p, s } of rows) out.push([p.name, p.ptype || "Rent", s.due ? plain(s.due) : "", s.status === "paid" ? "Y" : s.status === "part" ? "Part" : "N", plain(s.got), s.dep === "yes" ? "Y" : s.dep === "part" ? "Part" : s.dep === "no" ? "N" : "", s.accts.join("; ")]);
+      const out = [[mon], ["Item", "Type", "Amount due", "Paid Y/N", "Amount paid", "Deposited Y/N", "Cash / bank account", "Shareholders", "Additional expenses", "Expense details"]];
+      for (const { p, s, x } of rows) out.push([p.name, p.ptype || "Rent", s.due ? plain(s.due) : "", s.status === "paid" ? "Y" : s.status === "part" ? "Part" : "N", plain(s.got), s.dep === "yes" ? "Y" : s.dep === "part" ? "Part" : s.dep === "no" ? "N" : "", s.accts.join("; "), shareList(p, s.due || 0).map(x => `${x.name} ${x.pct}% ${plain(x.amt)}`).join("; "), x.length ? plain(x.reduce((a, e) => a + e.cents, 0)) : "", x.map(e => `${plain(e.cents)} ${e.desc || ""}`).join("; ")]);
       out.push(["Total", "", plain(T.due), "", plain(T.got)]);
       return csv(out);
     };
@@ -778,9 +889,9 @@ function reportsPage() {
       </tbody><tfoot><tr><td>Total</td><td></td><td>${money(R.got)}</td></tr></tfoot></table>`
       : `<p class="note">No payments in these dates.</p>`}
     ${one ? "" : `<h3>By item</h3>
-    <table class="t"><thead><tr><th>Item</th>${R.months ? "<th>Due</th>" : ""}<th>Received</th>${R.months ? "<th>Owed</th>" : ""}</tr></thead><tbody>
-      ${R.P.map(p => `<tr><td>${esc(p.name)}</td>${R.months ? `<td>${R.dueR(p) ? money(R.dueR(p)) : "—"}</td>` : ""}<td>${R.per.get(p.id).got ? money(R.per.get(p.id).got) : "—"}</td>${R.months ? `<td class="${owedOf(p) ? "out" : ""}">${R.dueR(p) ? (owedOf(p) ? money(owedOf(p)) : "Paid") : "—"}</td>` : ""}</tr>`).join("")}
-    </tbody><tfoot><tr><td>Total</td>${R.months ? `<td>${money(R.due)}</td>` : ""}<td>${money(R.got)}</td>${R.months ? `<td>${money(owed)}</td>` : ""}</tr></tfoot></table>`}`;
+    <table class="t"><thead><tr><th>Item</th>${R.months ? "<th>Due</th>" : ""}<th>Received</th>${R.months ? "<th>Owed</th>" : ""}<th class="l">Additional expenses</th></tr></thead><tbody>
+      ${R.P.map(p => `<tr><td>${esc(p.name)}</td>${R.months ? `<td>${R.dueR(p) ? money(R.dueR(p)) : "—"}</td>` : ""}<td>${R.per.get(p.id).got ? money(R.per.get(p.id).got) : "—"}</td>${R.months ? `<td class="${owedOf(p) ? "out" : ""}">${R.dueR(p) ? (owedOf(p) ? money(owedOf(p)) : "Paid") : "—"}</td>` : ""}<td class="l sh">${R.exps.filter(e => e.prop === p.id).map(e => `<span>${money(e.cents)} · ${esc(e.desc || "")}</span>`).join("")}</td></tr>`).join("")}
+    </tbody><tfoot><tr><td>Total</td>${R.months ? `<td>${money(R.due)}</td>` : ""}<td>${money(R.got)}</td>${R.months ? `<td>${money(owed)}</td>` : ""}<td class="l">${money(R.exps.reduce((a, e) => a + e.cents, 0))}</td></tr></tfoot></table>`}`;
     file = `payments-report-${rep.from}_to_${rep.to}.csv`;
     makeCsv = () => {
       const rows = [["Payments report", who, when], [], ["Total received", "", plain(R.got)]];
@@ -790,6 +901,7 @@ function reportsPage() {
       if (rep.ptype === "all") { rows.push([], ["Payment type", "Received"]); for (const [t, c] of R.types) rows.push([t, plain(c)]); }
       rows.push([], ["Date", "Item", "Payment type", "Amount", "Done by", "Deposited", "Cash / bank account"]);
       for (const e of R.entries) rows.push([mdy(e.ym, e.day), R.names.get(e.prop), ptypeOf(e), plain(e.cents), e.by || "", e.dep ? "Y" : "N", e.acct || ""]);
+      if (R.exps.length) { rows.push([], ["Date", "Item", "Additional expense", "Amount"]); for (const e of R.exps) rows.push([mdy(e.ym, e.day), R.names.get(e.prop), e.desc || "", plain(e.cents)]); }
       rows.push([], ["Item", "Received", "Due", "Still owed"]);
       for (const p of R.P) rows.push([p.name, plain(R.per.get(p.id).got), R.dueR(p) ? plain(R.dueR(p)) : "", R.dueR(p) ? plain(owedOf(p)) : ""]);
       return csv(rows);
@@ -798,7 +910,7 @@ function reportsPage() {
   main.innerHTML = `<div class="${isRent ? "rentpage " : ""}report"><h2 class="noprint">Reports</h2>${controls}${body}</div>`;
   main.querySelectorAll("[data-k]").forEach(b => b.onclick = () => { rep.kind = b.dataset.k; render(); });
   main.querySelectorAll("[data-v]").forEach(b => b.onclick = () => { rep.view = b.dataset.v; render(); });
-  document.body.classList.toggle("wide-print", tableMode);
+  document.body.classList.toggle("wide-print", tableMode || rentTable);
   main.querySelectorAll("[data-p]").forEach(b => b.onclick = () => {
     if (b.dataset.p === "custom") { rep.preset = "custom"; render(); $("#rf1").focus(); return; }
     setPreset(b.dataset.p); render();

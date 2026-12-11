@@ -240,3 +240,27 @@ table.t .by{display:inline-block;font:600 13px Barlow,sans-serif;color:var(--pc)
   .st2 .ptag{margin-left:6px;padding:0 5px;font-size:8pt}
   .st2 th,.st2 td{padding:3px 6px}
 }
+
+/* quick edits and shareholders */
+.ttl{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.ttl h2{margin:4px 0 12px}
+.pen{border:1.5px solid var(--line);background:var(--bg);color:var(--ink);border-radius:20px;min-height:40px;padding:0 14px;font:600 15px Barlow,sans-serif;cursor:pointer}
+.qe{display:flex;gap:8px;width:100%;margin:4px 0 12px}
+.qe input{flex:1}
+.btn.sm{min-height:54px;width:auto;margin:0;padding:0 16px;font-size:18px}
+.entries .acts3 button{display:block}
+.entries li.editing{display:block;background:var(--panel);border-radius:12px;padding:10px 12px;margin:6px 0}
+.qe2 label{margin:10px 0 4px;font-size:14px}
+.qe2 .two{margin-top:0}
+.qe2 .btn{margin-top:12px}
+.shrow{display:grid;grid-template-columns:1fr 6.5em 44px;gap:8px;margin-bottom:8px}
+.pct{position:relative}.pct span{position:absolute;right:12px;top:50%;transform:translateY(-50%);color:var(--mute);font-weight:600}
+.pct input{padding-right:30px}
+.shrow .x{border:1.5px solid var(--line);background:var(--bg);color:var(--bad);border-radius:12px;font-size:24px;cursor:pointer}
+#shsave[hidden]{display:none}
+.shtab{margin-top:12px}
+p.out{color:var(--bad)}
+.st2 td.sh span{display:block;font-size:13px;white-space:nowrap}
+@media print{.st2 td.sh span{font-size:8pt}.pen{display:none}}
+.entries .desc{display:block;font:400 15px Barlow,sans-serif;color:var(--ink)}
+@media print{.st2 tfoot{display:table-row-group}}
