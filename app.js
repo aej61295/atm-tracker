@@ -72,7 +72,7 @@ function okItem(it) {
     case "start": case "comm": return isYm(it.ym) && typeof it.loc === "string" && isCn(it.cents) && isTxt(it.chk);
     case "atm": return isYm(it.ym) && typeof it.loc === "string" && (it.type === "in" || it.type === "out") && isC(it.cents) && day && isTxt(it.by);
     case "pay": case "exp": return isYm(it.ym) && typeof it.prop === "string" && isC(it.cents) && day && [it.by, it.desc, it.acct, it.ptype].every(isTxt);
-    case "prop": return typeof it.name === "string" && isCn(it.rent) && isCn(it.shareBase) && ord && [it.ptype, it.src].every(isTxt)
+    case "prop": return typeof it.name === "string" && isCn(it.rent) && isCn(it.shareBase) && isCn(it.srcAmt) && ord && [it.ptype, it.src].every(isTxt)
       && (it.from == null || isYm(it.from)) && (it.end == null || isYm(it.end)) && okShares(it.shares) && okMap(it.amts, isCn)
       && okMap(it.shareHist, h => h && typeof h === "object" && okShares(h.shares) && isCn(h.base));
   }
@@ -953,20 +953,22 @@ function planImport(text) {
     }
     const id = bySrc.get(key) || byName.get(key);
     if (!id) {   // a new item, tracked from this month on
-      const nid = "P" + uid(), p = { k: "prop", name, src: key, rent: c, ptype: t || "Rent", ord: ord++, from: cur };
+      const nid = "P" + uid(), p = { k: "prop", name, src: key, rent: c, srcAmt: c, ptype: t || "Rent", ord: ord++, from: cur };
       if (sh) { p.shares = sh.shares; p.shareBase = sh.base; }
       work.set(nid, p); fresh.add(nid); bySrc.set(key, nid); byName.set(key, nid);
       return;
     }
     if (fresh.has(id)) {   // the same name twice in the file: one item, the later row wins
-      const p = work.get(id); p.rent = c; if (t) p.ptype = t; if (sh) { p.shares = sh.shares; p.shareBase = sh.base; }
+      const p = work.get(id); p.rent = c; p.srcAmt = c; if (t) p.ptype = t; if (sh) { p.shares = sh.shares; p.shareBase = sh.base; }
       return;
     }
     const p = work.get(id) || (({ id: _, ...b }) => b)(all.find(x => x.id === id));
     if (p.end && p.end <= cur) { if (!stopped.includes(p.name)) stopped.push(p.name); return; }
     p.src = key;
-    // a new amount counts from this month on; earlier months keep theirs
-    if (c !== null && c !== dueOf(p, cur)) p.amts = Object.assign({}, p.amts || {}, { [cur]: c });
+    // a changed amount in the file counts from this month on (earlier months keep theirs). If the file's amount is the
+    // same as at the last import, an amount she changed in the app stays. (Before v18 the last imported amount is rent.)
+    const last = p.srcAmt !== undefined ? p.srcAmt : p.rent;
+    if (c !== null && c !== last) { if (c !== dueOf(p, cur)) p.amts = Object.assign({}, p.amts || {}, { [cur]: c }); p.srcAmt = c; }
     // type and shareholders are filled in only when the item has none: her own changes in the app stay
     if (t && !p.ptype) p.ptype = t; else if (t && itemType(p) !== t) kept.add(id);
     if (sh) {
