@@ -591,6 +591,7 @@ function rentHome() {
   $("#addprop").onclick = () => {
     const id = "P" + uid(), all = props();
     put(id, { k: "prop", name: "New item " + (all.length + 1), rent: null, ptype: "Rent", ord: nextOrd(all), from: curYm() });
+    blankItem = { id, u: db.items[id].u };
     location.hash = "#rent/" + id;
   };
 }
@@ -1516,7 +1517,16 @@ function damagedWarn() {
   };
 }
 let lastHash = location.hash;
+// "+ Add an item" left untouched (no change, payment or expense) is taken away again when she leaves its page
+let blankItem = null;
+function dropBlankItem() {
+  const b = blankItem; if (!b || location.hash === "#rent/" + b.id) return;
+  blankItem = null;
+  const it = db.items[b.id];
+  if (it && !it.del && it.u === b.u && !live("pay").some(e => e.prop === b.id) && !live("exp").some(e => e.prop === b.id)) remove(b.id);
+}
 window.addEventListener("hashchange", () => {
+  dropBlankItem();
   if (location.hash !== toastHash) hideToast();   // an Undo belongs to the screen it was shown on
   render(); if (location.hash !== lastHash) { scrollTo(0, 0); lastHash = location.hash; }
 });
