@@ -264,3 +264,4 @@ p.out{color:var(--bad)}
 @media print{.st2 td.sh span{font-size:8pt}.pen{display:none}}
 .entries .desc{display:block;font:400 15px Barlow,sans-serif;color:var(--ink)}
 @media print{.st2 tfoot{display:table-row-group}}
+.linkbtn{background:none;border:0;color:inherit;font:inherit;font-weight:600;text-decoration:underline;padding:0;min-height:44px;cursor:pointer}

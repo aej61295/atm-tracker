@@ -55,8 +55,23 @@ function load() {
   for (const [id, it] of Object.entries(items)) if (it.u) dirty[id] = 1;
   return { items, dirty, lastPull: null, lastBackup: null };
 }
+// v18, once per item: rent items get a start month (from) and an import key (src). From = the earliest month with a
+// payment, expense or amount change on the item, and no later than December 2026, when her list was first loaded.
+function migrate(items) {
+  const first = {};
+  for (const it of Object.values(items)) if ((it.k === "pay" || it.k === "exp") && !it.del && it.ym && (!first[it.prop] || it.ym < first[it.prop])) first[it.prop] = it.ym;
+  for (const [id, p] of Object.entries(items)) {
+    if (p.k !== "prop" || p.del || (p.from && p.src != null)) continue;
+    const q = Object.assign({}, p);
+    if (!q.from) q.from = ["2026-12", first[id], ...Object.keys(p.amts || {})].filter(Boolean).sort()[0];
+    if (q.src == null) q.src = String(p.name || "").trim().toLowerCase();
+    if (p.u) { q.u = Math.max(Date.now(), p.u + 1); db.dirty[id] = 1; }   // untouched defaults stay "changed at 0"
+    items[id] = q;
+  }
+}
 db = load();
 defaults(db.items);
+migrate(db.items);
 function save() {
   try { localStorage.setItem(KEY, JSON.stringify(db)); }
   catch (e) { toast("Could not save! Phone storage may be full. Save a backup now."); }
@@ -64,9 +79,11 @@ function save() {
 save();
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 
-function put(id, obj) {
+// quiet: don't save yet (the caller saves once after many changes)
+function put(id, obj, quiet) {
   obj.u = Math.max(Date.now(), ((db.items[id] || {}).u || 0) + 1);
-  db.items[id] = obj; db.dirty[id] = 1; save(); Sync.soon();
+  db.items[id] = obj; db.dirty[id] = 1;
+  if (!quiet) { save(); Sync.soon(); }
 }
 function remove(id) { const it = db.items[id]; if (it) put(id, Object.assign({}, it, { del: true })); }
 const live = k => Object.entries(db.items).filter(([, it]) => it.k === k && !it.del).map(([id, it]) => Object.assign({ id }, it));
@@ -214,6 +231,8 @@ main.addEventListener("focusin", ev => {
   el.addEventListener("mouseup", keep, { once: true });
   setTimeout(() => el.removeEventListener("mouseup", keep), 700);
 });
+// Scroll a box to the middle of the screen before focusing it, so the sticky header can't hide it
+const focusField = el => { if (!el) return; el.scrollIntoView({ block: "center" }); el.focus({ preventScroll: true }); };
 // Busy = typing, or a quick edit / rename box is open: background redraws wait
 const busy = () => typing() || !!main.querySelector(".qe, .qe2");
 // Redraw without losing what she has typed: boxes whose value she changed get it back after the redraw
@@ -396,7 +415,8 @@ function locPage(id) {
   });
   $("#fname").onsubmit = ev => {
     ev.preventDefault();
-    const n = $("#name").value.trim(); if (!n) return;
+    const n = $("#name").value.trim();
+    if (!nameOk(locs(), id, n)) { focusField($("#name")); return; }
     const { id: _, ...it } = l; put(id, Object.assign(it, { name: n }));
     document.activeElement.blur(); render(); toast("Name saved");
   };
@@ -406,49 +426,67 @@ function locPage(id) {
 // Each line on her monthly sheet is its own item: a name, what it's for, and the amount due every month.
 // Paid Y/N is worked out from the payments logged on it that month.
 const PTYPES = ["Rent", "Inventory payment", "Loan payment", "Property tax", "Insurance", "Employee tax"];
-const ptypeOf = e => e.ptype || "Rent";
+// Types and bank accounts match whatever the capitals or spaces: "rent " is Rent, "wells fargo" is the account she has
+const canonType = t => { const s = String(t || "").trim(); return PTYPES.find(x => x.toLowerCase() === s.toLowerCase()) || s; };
+const ptypeOf = e => canonType(e.ptype) || "Rent";
+const itemType = p => canonType(p.ptype) || "Rent";
+const uniqCI = list => { const m = new Map(); for (const v of list) { const s = String(v || "").trim(), key = s.toLowerCase(); if (s && !m.has(key)) m.set(key, s); } return [...m.values()]; };
 let payType = "Rent", payFor = null, payPage = null;   // payPage: "item|month" whose payment form is on screen
-// Amount due in a month: the latest amount set on or before that month, so changing it never rewrites past months
+// A rent item counts from its start month (from) up to, not including, its end month (end): "YYYY-MM", both optional
+const activeIn = (p, k) => (!p.from || k >= p.from) && (!p.end || k < p.end);
+// Amount due in a month: the latest amount set on or before that month, so changing it never rewrites past months.
+// Months the item isn't tracked in have nothing due (null).
 function dueOf(p, k) {
+  if (!activeIn(p, k)) return null;
   let v = p.rent;
   for (const m of Object.keys(p.amts || {}).sort()) if (m <= k) v = p.amts[m];
   return v;
 }
+// The items listed for month k: the ones tracked that month, plus any with payments or expenses logged in it
+function propsIn(k, P = props()) {
+  const used = new Set();
+  for (const e of live("pay")) if (e.ym === k) used.add(e.prop);
+  for (const e of live("exp")) if (e.ym === k) used.add(e.prop);
+  return P.filter(p => activeIn(p, k) || used.has(p.id));
+}
 function rentSums(k, p) {
   const all = payments(k, p.id), got = all.reduce((a, e) => a + e.cents, 0);
   const due = dueOf(p, k);
-  const status = due ? (got >= due ? "paid" : got > 0 ? "part" : "none") : (got > 0 ? "paid" : "none");
+  // due 0 is "Nothing due" and counts as paid; null is "not set"
+  const status = due === null ? (got > 0 ? "paid" : "none") : got >= due ? "paid" : got > 0 ? "part" : "none";
   const dep = !all.length ? "" : all.every(e => e.dep) ? "yes" : all.some(e => e.dep) ? "part" : "no";
-  const accts = [...new Set(all.filter(e => e.acct).map(e => e.acct))];
-  return { got, due, status, left: due ? Math.max(0, due - got) : 0, dep, accts, count: all.length };
+  const accts = uniqCI(all.map(e => e.acct));
+  return { got, due, status, left: due ? Math.max(0, due - got) : 0, dep, accts, count: all.length, off: !activeIn(p, k) };
 }
-const stLabel = s => s.status === "paid" ? "Paid" : s.status === "part" ? "Owes " + money(s.left) : "Not paid";
+const stLabel = s => s.status === "paid" ? (s.due === 0 && !s.got ? "Nothing due" : "Paid") : s.status === "part" ? "Owes " + money(s.left) : "Not paid";
 const depLabel = s => s.dep === "yes" ? "Deposited" : s.dep === "part" ? "Partly deposited" : s.dep === "no" ? "Not deposited" : "";
-const accounts = () => [...new Set(live("pay").map(e => e.acct).filter(Boolean))].sort();
+const accounts = () => uniqCI(live("pay").sort((a, b) => (a.at || 0) - (b.at || 0)).map(e => e.acct)).sort();
+const canonAcct = a => { const s = String(a || "").trim(); return accounts().find(x => x.toLowerCase() === s.toLowerCase()) || s; };
+const peopleHtml = () => PEOPLE.map(n => `<button type="button" data-by="${n}" class="p-${n.toLowerCase()}" aria-pressed="${doneBy === n}"><span class="av" aria-hidden="true">${n[0]}</span>${n}</button>`).join("");
 
 function rentHome() {
-  const P = props();
-  let due = 0, got = 0, paid = 0, undep = 0;
+  const P = propsIn(ym);
+  let due = 0, got = 0, paid = 0, undep = 0, owed = 0;
   const items = P.map(p => {
     const s = rentSums(ym, p);
-    due += s.due || 0; got += s.got; if (s.status === "paid") paid++; if (s.dep === "no" || s.dep === "part") undep++;
+    due += s.due || 0; got += s.got; owed += s.left; if (s.status === "paid") paid++; if (s.dep === "no" || s.dep === "part") undep++;
     return `<li><a class="loc" href="#rent/${esc(p.id)}">
       <span class="n"><span>${esc(p.name)}</span><span class="st ${s.status}">${stLabel(s)}</span></span>
-      <span class="s"><span class="ptag">${esc(p.ptype || "Rent")}</span><span>Due ${s.due ? money(s.due) : "not set"}</span>${s.got ? `<span class="in">Paid ${money(s.got)}</span>` : ""}${s.dep ? `<span class="dep ${s.dep}">${depLabel(s)}</span>` : ""}</span></a></li>`;
+      <span class="s"><span class="ptag">${esc(itemType(p))}</span><span>${s.off ? "Not tracked this month" : "Due " + (s.due === null ? "not set" : money(s.due))}</span>${s.got ? `<span class="in">Paid ${money(s.got)}</span>` : ""}${s.dep ? `<span class="dep ${s.dep}">${depLabel(s)}</span>` : ""}</span></a></li>`;
   }).join("");
   main.innerHTML = `<div class="rentpage">${banner()}<span class="tag rent">Rent &amp; payments</span>
     <div class="board rent" aria-label="${monthName(ym)}">
       <div><div class="k">Due this month</div><div class="v">${money(due)}</div></div>
       <div><div class="k">Received</div><div class="v y">${money(got)}</div></div>
-      <div><div class="k">Still owed</div><div class="v">${money(P.reduce((a, p) => a + rentSums(ym, p).left, 0))}</div></div>
+      <div><div class="k">Still owed</div><div class="v">${money(owed)}</div></div>
       <div><div class="k">Paid in full</div><div class="v">${paid} of ${P.length}</div></div>
     </div>
     <p class="note">${undep ? `${undep} paid ${undep === 1 ? "item hasn't" : "items haven't"} been marked deposited. ` : ""}Tap an item to record a payment. The Monthly table in Reports shows this month like her paper sheet.</p>
     <ul class="locs">${items}</ul>
     <button class="btn ghost" id="addprop" type="button">+ Add an item</button></div>`;
   $("#addprop").onclick = () => {
-    const id = "P" + uid();
-    put(id, { k: "prop", name: "New item " + (P.length + 1), rent: null, ptype: "Rent", ord: nextOrd(P) });
+    const id = "P" + uid(), all = props();
+    put(id, { k: "prop", name: "New item " + (all.length + 1), rent: null, ptype: "Rent", ord: nextOrd(all), from: curYm() });
     location.hash = "#rent/" + id;
   };
 }
@@ -456,18 +494,20 @@ function rentHome() {
 function propPage(id) {
   const p = props().find(x => x.id === id);
   if (!p) { location.hash = "#rent"; return; }
-  if (payFor !== id) { payFor = id; payType = PTYPES.includes(p.ptype || "Rent") ? (p.ptype || "Rent") : "Other"; }
-  const s = rentSums(ym, p), mon = MONTHS[ym.slice(5) - 1], A = accounts();
+  if (payFor !== id) { payFor = id; payType = PTYPES.includes(itemType(p)) ? itemType(p) : "Other"; }
+  const s = rentSums(ym, p), mon = MONTHS[ym.slice(5) - 1], A = accounts(), X = expenses(ym, id);
   // pre-fill the amount owed only when the page opens, never on the redraw after a save (a double tap can't pay it twice)
   const opened = payPage !== id + "|" + ym; payPage = id + "|" + ym;
+  const used = live("pay").some(e => e.prop === id) || live("exp").some(e => e.prop === id);
   const list = payments(ym, id).map(e =>
     `<li><span class="d">${mon.slice(0, 3)} ${e.day}</span><span class="a in">+${money(e.cents)}<span class="tags"><span class="ptag">${esc(ptypeOf(e))}</span>${e.by ? `<span class="by p-${esc(e.by.toLowerCase())}">${esc(e.by)}</span>` : ""}${e.acct ? `<span class="acct">${esc(e.acct)}</span>` : ""}<span class="dep ${e.dep ? "yes" : "no"}">${e.dep ? "Deposited" : "Not deposited"}</span></span></span>
       <span class="acts3">${e.dep ? "" : `<button type="button" data-dep="${esc(e.id)}">Mark deposited</button>`}<button type="button" data-edit="${esc(e.id)}">Edit</button><button type="button" data-del="${esc(e.id)}" aria-label="Delete ${money(e.cents)} on day ${e.day}">Delete</button></span></li>`).join("");
-  const otherType = PTYPES.includes(p.ptype || "Rent") ? "" : p.ptype;
+  const otherType = PTYPES.includes(itemType(p)) ? "" : p.ptype;
   main.innerHTML = `<div class="rentpage"><a class="back" href="#rent">‹ All items</a>
-    <span class="tag rent">${esc(p.ptype || "Rent")}</span>${titleHtml(p.name)}
+    <span class="tag rent">${esc(itemType(p))}</span>${titleHtml(p.name)}
+    ${s.off ? `<p class="warn">Not tracked in ${esc(monthName(ym))}: ${p.from && ym < p.from ? `it starts in ${esc(monthName(p.from))}` : `stopped from ${esc(monthName(p.end))} on`}. <button type="button" class="linkbtn" id="track">Track it in ${mon} too</button></p>` : ""}
     <div class="board rent">
-      <div><div class="k">Due each month</div><div class="v">${s.due ? money(s.due) : "—"}</div></div>
+      <div><div class="k">Due each month</div><div class="v">${s.due === null ? "—" : money(s.due)}</div></div>
       <div><div class="k">Paid in ${mon}</div><div class="v y">${money(s.got)}</div></div>
       <div><div class="k">Paid?</div><div class="v">${stLabel(s)}</div></div>
       <div><div class="k">Deposited?</div><div class="v">${s.dep ? depLabel(s).replace(" deposited", "") .replace("Deposited", "Yes").replace("Not", "No") : "—"}</div></div>
@@ -479,7 +519,7 @@ function propPage(id) {
       <div class="ptypes" role="group" aria-label="Payment type">${[...PTYPES, "Other"].map(t => `<button type="button" data-pt="${t}" aria-pressed="${payType === t}">${t}</button>`).join("")}</div>
       <div id="otherbox"${payType === "Other" ? "" : " hidden"}><label for="otype">What kind of payment?</label><input id="otype" autocomplete="off" placeholder="e.g. Repair, Utilities" value="${esc(otherType)}"></div>
       <p class="lbl">Done by</p>
-      <div class="people" role="group" aria-label="Done by">${PEOPLE.map(n => `<button type="button" data-by="${n}" class="p-${n.toLowerCase()}" aria-pressed="${doneBy === n}"><span class="av" aria-hidden="true">${n[0]}</span>${n}</button>`).join("")}</div>
+      <div class="people" role="group" aria-label="Done by">${peopleHtml()}</div>
       <div class="two">
         <div><label for="amt">Amount</label><div class="money"><input id="amt" inputmode="decimal" autocomplete="off" placeholder="0.00" value="${opened && s.left ? (s.left / 100).toFixed(2) : ""}" required></div></div>
         <div><label for="day">Day paid</label><input id="day" type="number" inputmode="numeric" min="1" max="${daysIn(ym)}" value="${todayIn(ym)}" required></div>
@@ -487,7 +527,7 @@ function propPage(id) {
       <p class="lbl">Deposited?</p>
       <div class="yn" role="group" aria-label="Deposited"><button type="button" data-yn="yes" aria-pressed="false">Yes</button><button type="button" data-yn="no" aria-pressed="true">Not yet</button></div>
       <p class="lbl">Cash or which bank account? <span class="opt">(optional)</span></p>
-      <div class="ptypes" role="group" aria-label="Cash or bank account">${["Cash", ...A.filter(a => a !== "Cash")].map(a => `<button type="button" data-ac="${esc(a)}" aria-pressed="false">${esc(a)}</button>`).join("")}<button type="button" data-ac="" id="newac" aria-pressed="false">+ Bank account</button></div>
+      <div class="ptypes" role="group" aria-label="Cash or bank account">${["Cash", ...A.filter(a => a.toLowerCase() !== "cash")].map(a => `<button type="button" data-ac="${esc(a)}" aria-pressed="false">${esc(a)}</button>`).join("")}<button type="button" data-ac="" id="newac" aria-pressed="false">+ Bank account</button></div>
       <div id="acctbox" hidden><label for="acct">Bank account name</label><input id="acct" autocomplete="off" placeholder="e.g. Wells Fargo checking"></div>
       <button class="btn navy" type="submit">Save payment for ${mon}</button>
     </form>
@@ -497,15 +537,17 @@ function propPage(id) {
 
     <h3>Additional expenses in ${mon}</h3>
     <p class="note">Money paid out for this place or its tenant, like repairs or supplies.</p>
-    ${expenses(ym, id).length ? `<ul class="entries">${expenses(ym, id).map(e => `<li><span class="d">${mon.slice(0, 3)} ${e.day}</span><span class="a out">−${money(e.cents)}<span class="desc">${esc(e.desc || "")}</span></span>
+    ${X.length ? `<ul class="entries">${X.map(e => `<li><span class="d">${mon.slice(0, 3)} ${e.day}</span><span class="a out">−${money(e.cents)}<span class="desc">${esc(e.desc || "")}</span>${e.by ? `<span class="tags"><span class="by p-${esc(e.by.toLowerCase())}">${esc(e.by)}</span></span>` : ""}</span>
       <span class="acts3"><button type="button" data-edit="${esc(e.id)}">Edit</button><button type="button" data-del="${esc(e.id)}" aria-label="Delete expense ${money(e.cents)}">Delete</button></span></li>`).join("")}</ul>
-      <p class="note">Total: <b>${money(expenses(ym, id).reduce((a, e) => a + e.cents, 0))}</b></p>` : ""}
+      <p class="note">Total: <b>${money(X.reduce((a, e) => a + e.cents, 0))}</b></p>` : ""}
     <form id="fexp">
       <div class="two">
         <div><label for="xamt">Amount</label><div class="money"><input id="xamt" inputmode="decimal" autocomplete="off" placeholder="0.00"></div></div>
         <div><label for="xday">Day</label><input id="xday" type="number" inputmode="numeric" min="1" max="${daysIn(ym)}" value="${todayIn(ym)}"></div>
       </div>
       <label for="xdesc">Description</label><input id="xdesc" autocomplete="off" placeholder="e.g. Fixed the AC unit">
+      <p class="lbl">Done by</p>
+      <div class="people" role="group" aria-label="Done by">${peopleHtml()}</div>
       <button class="btn ghost" type="submit">Add expense</button>
     </form>
 
@@ -515,13 +557,13 @@ function propPage(id) {
     <h3>Item details</h3>
     <form id="fitem">
       <label for="name">Name</label><input id="name" value="${esc(p.name)}" autocomplete="off">
-      <label for="rent">Amount due each month</label><div class="money"><input id="rent" inputmode="decimal" autocomplete="off" placeholder="0.00" value="${s.due ? (s.due / 100).toFixed(2) : ""}"></div>
+      <label for="rent">Amount due each month</label><div class="money"><input id="rent" inputmode="decimal" autocomplete="off" placeholder="0.00" value="${s.due === null ? "" : (s.due / 100).toFixed(2)}"></div>
       <p class="note">A new amount counts from ${mon} on. Earlier months keep their old amount.</p>
-      <label for="itype">What it's for</label><input id="itype" list="itypes" autocomplete="off" value="${esc(p.ptype || "Rent")}">
+      <label for="itype">What it's for</label><input id="itype" list="itypes" autocomplete="off" value="${esc(itemType(p))}">
       <datalist id="itypes">${PTYPES.map(t => `<option value="${t}">`).join("")}</datalist>
       <button class="btn ghost" type="submit">Save item details</button>
     </form>
-    <button class="danger-link" id="rm" type="button">Remove this item</button></div>`;
+    ${s.off && used ? "" : `<button class="danger-link" id="rm" type="button">Remove this item</button>`}</div>`;
 
   const { id: _, ...base } = p;
   let dep = false, acctPick = "";
@@ -540,12 +582,12 @@ function propPage(id) {
     ev.preventDefault();
     if (tooSoon("pay")) return;
     const c = toCents($("#amt").value), day = parseInt($("#day").value, 10);
-    if (!c) { toast(AMT_HINT); return; }
-    if (!(day >= 1 && day <= daysIn(ym))) { toast("Pick a day from 1 to " + daysIn(ym)); return; }
-    const ptype = payType === "Other" ? $("#otype").value.trim() : payType;
-    if (!ptype) { toast("Type what kind of payment it is"); $("#otype").focus(); return; }
+    if (!c) { toast(AMT_HINT); focusField($("#amt")); return; }
+    if (!(day >= 1 && day <= daysIn(ym))) { toast("Pick a day from 1 to " + daysIn(ym)); focusField($("#day")); return; }
+    const ptype = payType === "Other" ? canonType($("#otype").value) : payType;
+    if (!ptype) { toast("Type what kind of payment it is"); focusField($("#otype")); return; }
     if (!doneBy) { toast("Tap who did it: " + PEOPLE.join(", ")); return; }
-    const acct = !$("#acctbox").hidden ? $("#acct").value.trim() : acctPick;
+    const acct = canonAcct(!$("#acctbox").hidden ? $("#acct").value : acctPick);
     if (s.due > 0 && c > 2 * s.due && !confirm(`${money(c)} is more than twice the ${money(s.due)} due for ${monthName(ym)}. Save it anyway?`)) return;
     const eid = uid();
     put(eid, { k: "pay", ym, prop: id, cents: c, day, ptype, by: doneBy, dep, acct, at: Date.now() }); justSaved("pay");
@@ -558,15 +600,16 @@ function propPage(id) {
     $("#otherbox").hidden = payType !== "Other";
     if (payType === "Other") $("#otype").focus();
   });
+  // both Done by pickers on this page (payment and expense) show the same person
   main.querySelectorAll("[data-by]").forEach(b => b.onclick = () => {
     doneBy = b.dataset.by; localStorage.setItem("atm-by", doneBy);
-    main.querySelectorAll("[data-by]").forEach(x => x.setAttribute("aria-pressed", x === b));
+    main.querySelectorAll("[data-by]").forEach(x => x.setAttribute("aria-pressed", x.dataset.by === doneBy));
   });
   main.querySelectorAll("[data-dep]").forEach(b => b.onclick = () => {
     const eid = b.dataset.dep, it = db.items[eid];
     const ans = prompt("Which bank account? (optional, leave blank to skip)", it.acct && it.acct !== "Cash" ? it.acct : "");
     if (ans === null) return;
-    const acct = ans.trim() || it.acct || "";
+    const acct = canonAcct(ans) || it.acct || "";
     put(eid, Object.assign({}, it, { dep: true, acct })); render(); toast("Marked deposited" + (acct ? " · " + acct : ""), () => put(eid, Object.assign({}, it)));
   });
   main.querySelectorAll("[data-del]").forEach(b => b.onclick = () => {
@@ -580,26 +623,48 @@ function propPage(id) {
     ev.preventDefault();
     if (tooSoon("exp")) return;
     const c = toCents($("#xamt").value), day = parseInt($("#xday").value, 10), desc = $("#xdesc").value.trim();
-    if (!c) { toast(AMT_HINT); $("#xamt").focus(); return; }
-    if (!(day >= 1 && day <= daysIn(ym))) { toast("Pick a day from 1 to " + daysIn(ym)); return; }
-    if (!desc) { toast("Add a short description"); $("#xdesc").focus(); return; }
+    if (!c) { toast(AMT_HINT); focusField($("#xamt")); return; }
+    if (!(day >= 1 && day <= daysIn(ym))) { toast("Pick a day from 1 to " + daysIn(ym)); focusField($("#xday")); return; }
+    if (!desc) { toast("Add a short description"); focusField($("#xdesc")); return; }
+    if (!doneBy) { toast("Tap who did it: " + PEOPLE.join(", ")); return; }
     const eid = uid();
     put(eid, { k: "exp", ym, prop: id, cents: c, day, desc, by: doneBy, at: Date.now() }); justSaved("exp");
     document.activeElement.blur(); render(); toast("Expense " + money(c) + " saved on " + dayName(ym, day), () => remove(eid));
   };
   $("#fitem").onsubmit = ev => {
     ev.preventDefault();
-    const n = $("#name").value.trim(), v = $("#rent").value.trim(), c = v === "" ? null : toCents(v), t = $("#itype").value.trim() || "Rent";
-    if (!n) { toast("Give it a name"); return; }
-    if (v !== "" && c === null) { toast(AMT_HINT); return; }
+    const n = $("#name").value.trim(), v = $("#rent").value.trim(), c = v === "" ? null : toCents(v), t = canonType($("#itype").value) || "Rent";
+    if (v !== "" && c === null) { toast(AMT_HINT); focusField($("#rent")); return; }
+    if (!nameOk(props(), id, n)) { focusField($("#name")); return; }
     payFor = null;
     const upd = { name: n, ptype: t };
-    if (c !== dueOf(p, ym)) upd.amts = Object.assign({}, p.amts || {}, { [ym]: c });
+    if (c !== dueOf(p, ym)) {
+      upd.amts = Object.assign({}, p.amts || {}, { [ym]: c });
+      // an amount set in a month the item isn't tracked in starts tracking it there
+      if (p.from && ym < p.from) upd.from = ym;
+      if (p.end && ym >= p.end) upd.end = null;
+    }
     put(id, Object.assign({}, base, upd)); document.activeElement.blur(); render(); toast("Saved");
   };
-  $("#rm").onclick = () => {
-    remove(id); location.hash = "#rent";
-    toast(p.name + " removed", () => put(id, Object.assign({}, base, { del: false })));
+  if ($("#track")) $("#track").onclick = () => {
+    const before = Object.assign({}, db.items[id]), upd = {};
+    if (p.from && ym < p.from) upd.from = ym;
+    if (p.end && ym >= p.end) upd.end = null;
+    put(id, Object.assign({}, base, upd)); render(); toast(`${p.name} is tracked in ${monthName(ym)}`, () => put(id, before));
+  };
+  // Remove: an item with no payments or expenses is deleted; otherwise it stops being tracked from this month on,
+  // and stays in earlier months and reports
+  if ($("#rm")) $("#rm").onclick = () => {
+    const before = Object.assign({}, db.items[id]);
+    if (!used) {
+      if (!confirm(`Remove ${p.name}? It has no payments or expenses.`)) return;
+      remove(id); location.hash = "#rent";
+      toast(p.name + " removed", () => put(id, Object.assign({}, before, { del: false })));
+      return;
+    }
+    if (!confirm(`Stop tracking ${p.name} from ${monthName(ym)}? It stays in earlier months and reports.`)) return;
+    put(id, Object.assign({}, base, { end: ym })); location.hash = "#rent";
+    toast(`${p.name} isn't tracked from ${monthName(ym)} on`, () => put(id, before));
   };
 }
 
@@ -607,23 +672,34 @@ function propPage(id) {
 function titleHtml(name) {
   return `<div class="ttl"><h2>${esc(name)}</h2><button type="button" class="pen" id="ren" aria-label="Rename">✎ Rename</button></div>`;
 }
+// A name is required; a name another location or item already has needs a yes
+function nameOk(list, id, n) {
+  if (!n) { toast("Type a name"); return false; }
+  const dup = list.find(x => x.id !== id && x.name.trim().toLowerCase() === n.toLowerCase());
+  return !dup || confirm(`There is already one called "${dup.name}". Use this name anyway?`);
+}
 function bindQuickEdits(id, obj) {
   const ren = $("#ren");
   if (ren) ren.onclick = () => {
+    if (main.querySelector(".qe2")) { render(); $("#ren").click(); return; }   // one edit box at a time
     const box = ren.parentElement;
     box.innerHTML = `<form class="qe"><input id="qname" value="${esc(obj.name)}" aria-label="Name" autocomplete="off"><button class="btn sm" type="submit">Save</button><button class="btn ghost sm" type="button" id="qcancel">Cancel</button></form>`;
     $("#qname").focus(); $("#qname").select();
     $("#qcancel").onclick = () => render();
     box.querySelector("form").onsubmit = ev => {
       ev.preventDefault();
-      const n = $("#qname").value.trim(); if (!n) return;
+      const n = $("#qname").value.trim();
+      if (!nameOk(obj.k === "loc" ? locs() : props(), id, n)) { focusField($("#qname")); return; }
       const { id: _, ...base } = obj; const before = Object.assign({}, db.items[id]);
       put(id, Object.assign(base, { name: n })); document.activeElement.blur(); render(); toast("Renamed", () => put(id, before));
     };
   };
   main.querySelectorAll("[data-edit]").forEach(b => b.onclick = () => {
-    const eid = b.dataset.edit, e = db.items[eid], li = b.closest("li"), isPay = e.k === "pay", isExp = e.k === "exp";
-    const A = ["Cash", ...accounts().filter(a => a !== "Cash")];
+    const eid = b.dataset.edit;
+    // one edit box at a time: close any other first
+    if (main.querySelector(".qe, .qe2")) { render(); const again = main.querySelector(`[data-edit="${CSS.escape(eid)}"]`); if (again) again.click(); return; }
+    const e = db.items[eid], li = b.closest("li"), isPay = e.k === "pay", isExp = e.k === "exp";
+    const A = ["Cash", ...accounts().filter(a => a.toLowerCase() !== "cash")];
     li.classList.add("editing");
     li.innerHTML = `<form class="qe2">
       <div class="two"><div><label>Amount</label><div class="money"><input name="amt" inputmode="decimal" value="${(e.cents / 100).toFixed(2)}"></div></div>
@@ -642,12 +718,13 @@ function bindQuickEdits(id, obj) {
       ev.preventDefault();
       if (tooSoon("edit")) return;
       const c = toCents(f.amt.value), day = parseInt(f.day.value, 10);
-      if (!c) { toast(AMT_HINT); return; }
-      if (!(day >= 1 && day <= daysIn(e.ym))) { toast("Pick a day from 1 to " + daysIn(e.ym)); return; }
+      if (!c) { toast(AMT_HINT); focusField(f.amt); return; }
+      if (!(day >= 1 && day <= daysIn(e.ym))) { toast("Pick a day from 1 to " + daysIn(e.ym)); focusField(f.day); return; }
+      if (isExp && !f.desc.value.trim()) { toast("Add a short description"); focusField(f.desc); return; }
       const { id: _, ...base } = Object.assign({}, e), before = Object.assign({}, e);
       const upd = { cents: c, day, by: f.by.value };
       if (isExp) upd.desc = f.desc.value.trim();
-      else if (isPay) Object.assign(upd, { ptype: f.ptype.value.trim() || "Rent", dep: !!f.dep.value, acct: f.acct.value.trim() });
+      else if (isPay) Object.assign(upd, { ptype: canonType(f.ptype.value) || "Rent", dep: !!f.dep.value, acct: canonAcct(f.acct.value) });
       else upd.type = f.type.value;
       put(eid, Object.assign(base, upd)); justSaved("edit"); document.activeElement.blur(); render(); toast("Changed to " + money(c), () => put(eid, before));
     };
@@ -655,24 +732,51 @@ function bindQuickEdits(id, obj) {
 }
 
 // ---------- shareholders on a rent item (name and %) ----------
-// Shares split p.shareBase when set (e.g. just the rent part of "rent + tax"), otherwise the amount due
-function shareList(p, cents) { if (p.shareBase) cents = p.shareBase; return (p.shares || []).map(x => ({ name: x.name, pct: x.pct, amt: Math.round(cents * x.pct / 100) })); }
+// Shareholders and the amount they split, as of month k: the latest set on or before k, like amounts due.
+// The split amount is blank (null) to follow the amount due.
+function sharesOf(p, k) {
+  let v = { shares: p.shares || [], base: p.shareBase || null };
+  for (const m of Object.keys(p.shareHist || {}).sort()) if (m <= k) v = { shares: p.shareHist[m].shares || [], base: p.shareHist[m].base || null };
+  return v;
+}
+// Each part of `cents` by percent, rounded so the parts add up exactly to the total (largest remainder)
+function splitCents(cents, pcts) {
+  const tot = pcts.reduce((a, x) => a + x, 0), target = Math.abs(tot - 100) < 1e-6 ? cents : Math.round(cents * tot / 100);
+  const raw = pcts.map(x => cents * x / 100), out = raw.map(Math.floor);
+  let left = target - out.reduce((a, x) => a + x, 0);
+  raw.map((v, i) => [v - Math.floor(v), i]).sort((a, b) => b[0] - a[0]).forEach(([, i]) => { if (left > 0) { out[i]++; left--; } });
+  return out;
+}
+function shareList(p, k, due) {
+  const { shares, base } = sharesOf(p, k), amts = splitCents(base || due || 0, shares.map(x => x.pct));
+  return shares.map((x, i) => ({ name: x.name, pct: x.pct, amt: amts[i] }));
+}
+const sum = list => list.reduce((a, x) => a + x, 0);
 function sharesHtml(p, s) {
-  const L = shareList(p, s.due || 0), tot = L.reduce((a, x) => a + x.pct, 0), base = p.shareBase || s.due || 0;
-  return `<p class="note">For places with owners who share the money. Each person's share is worked out from the amount below.</p>
-    <label for="shbase">Amount the shares split</label><div class="money"><input id="shbase" inputmode="decimal" autocomplete="off" value="${base ? (base / 100).toFixed(2) : ""}" placeholder="${s.due ? (s.due / 100).toFixed(2) : "0.00"}"></div>
-    <div id="shares">${L.map((x, i) => `<div class="shrow"><input aria-label="Shareholder name" value="${esc(x.name)}" data-sn="${i}" placeholder="Name"><div class="pct"><input aria-label="Percent" inputmode="decimal" value="${x.pct}" data-sp="${i}"><span>%</span></div><button type="button" class="x" data-sx="${i}" aria-label="Remove ${esc(x.name)}">×</button></div>`).join("")}</div>
+  const h = sharesOf(p, ym), L = shareList(p, ym, s.due), pcts = L.map(x => x.pct), mon = MONTHS[ym.slice(5) - 1];
+  const tot = sum(pcts), ok = Math.abs(tot - 100) < 1e-6, base = h.base || s.due || 0, ofPaid = splitCents(Math.min(s.got, base), pcts);
+  return `<p class="note">For places with owners who share the money. Each person's share is worked out from the amount below. Changes count from ${mon} on; earlier months keep theirs.</p>
+    <label for="shbase">Amount the shares split</label><div class="money"><input id="shbase" inputmode="decimal" autocomplete="off" value="${h.base ? (h.base / 100).toFixed(2) : ""}" placeholder="${s.due ? (s.due / 100).toFixed(2) : "0.00"}"></div>
+    <p class="note">Leave it blank to split the amount due.${h.base && s.due && h.base > s.due ? ` <b class="out">This is more than the ${money(s.due)} due.</b>` : ""}</p>
+    <div id="shares">${L.map((x, i) => `<div class="shrow"><input aria-label="Shareholder name" value="${esc(x.name)}" data-sn="${i}" placeholder="Name"><div class="pct"><input aria-label="Percent" inputmode="decimal" value="${esc(x.pct)}" data-sp="${i}"><span>%</span></div><button type="button" class="x" data-sx="${i}" aria-label="Remove ${esc(x.name)}">×</button></div>`).join("")}</div>
     <button type="button" class="btn ghost sm" id="shadd">+ Add shareholder</button>
     ${L.length ? `<table class="t shtab"><thead><tr><th>Shareholder</th><th>%</th><th>Share of ${money(base)}</th><th>Share of paid</th></tr></thead><tbody>
-      ${L.map(x => `<tr><td>${esc(x.name)}</td><td>${x.pct}%</td><td>${money(x.amt)}</td><td>${money(Math.round(Math.min(s.got, base) * x.pct / 100))}</td></tr>`).join("")}
-      </tbody><tfoot><tr><td>Total</td><td class="${tot === 100 ? "" : "out"}">${tot}%</td><td>${money(L.reduce((a, x) => a + x.amt, 0))}</td><td>${money(Math.round(Math.min(s.got, base) * tot / 100))}</td></tr></tfoot></table>
-      ${tot === 100 ? "" : `<p class="note out">The percentages add up to ${tot}%, not 100%.</p>`}` : ""}
+      ${L.map((x, i) => `<tr><td>${esc(x.name)}</td><td>${esc(x.pct)}%</td><td>${money(x.amt)}</td><td>${money(ofPaid[i])}</td></tr>`).join("")}
+      </tbody><tfoot><tr><td>Total</td><td class="${ok ? "" : "out"}">${+tot.toFixed(2)}%</td><td>${money(sum(L.map(x => x.amt)))}</td><td>${money(sum(ofPaid))}</td></tr></tfoot></table>
+      ${ok ? "" : `<p class="note out">The percentages add up to ${+tot.toFixed(2)}%, not 100%.</p>`}` : ""}
     <button type="button" class="btn ghost" id="shsave"${L.length ? "" : " hidden"}>Save shareholders</button>`;
 }
 function bindShares(id, p) {
   const read = () => [...main.querySelectorAll(".shrow")].map(r => ({ name: r.querySelector("[data-sn]").value.trim(), pct: parseFloat(r.querySelector("[data-sp]").value) || 0 }));
-  const save = list => { const { id: _, ...base } = p, before = Object.assign({}, db.items[id]), v = toCents($("#shbase").value), due = dueOf(p, ym);
-    put(id, Object.assign(base, { shares: list.filter(x => x.name), shareBase: v && v !== due ? v : null })); render(); toast("Shareholders saved", () => put(id, before)); };
+  // saved for the month on screen and the months after it; blank split amount = follow the amount due
+  const save = list => {
+    const raw = $("#shbase").value.trim(), v = raw === "" ? null : toCents(raw), due = dueOf(p, ym);
+    if (raw !== "" && !v) { toast("Type an amount like 1500.00, or leave it blank to split the amount due"); focusField($("#shbase")); return; }
+    const { id: _, ...base } = p, before = Object.assign({}, db.items[id]);
+    put(id, Object.assign(base, { shareHist: Object.assign({}, p.shareHist || {}, { [ym]: { shares: list.filter(x => x.name), base: v } }) }));
+    render();
+    toast(v && due && v > due ? `Shareholders saved. The split amount ${money(v)} is more than the ${money(due)} due.` : "Shareholders saved", () => put(id, before));
+  };
   $("#shadd").onclick = () => {
     const box = $("#shares"), i = box.children.length;
     box.insertAdjacentHTML("beforeend", `<div class="shrow"><input aria-label="Shareholder name" data-sn="${i}" placeholder="Name"><div class="pct"><input aria-label="Percent" inputmode="decimal" data-sp="${i}" placeholder="0"><span>%</span></div><button type="button" class="x" data-sx="${i}" aria-label="Remove">×</button></div>`);
@@ -685,40 +789,110 @@ function bindShares(id, p) {
   $("#shsave").onclick = () => save(read());
 }
 
-// One-time setup: load her list of monthly items from a CSV file (Name, Type, Monthly amount).
-// The real list is kept out of this public code; it's imported on the phone and then syncs.
-function parseCsv(text) {
+// Her list of monthly items comes from a CSV file; the real list is kept out of this public code.
+function parseCsv(text, delim = ",") {
   const rows = []; let row = [], cell = "", q = false;
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (q) { if (ch === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += ch; }
     else if (ch === '"') q = true;
-    else if (ch === ",") { row.push(cell); cell = ""; }
+    else if (ch === delim) { row.push(cell); cell = ""; }
     else if (ch === "\n" || ch === "\r") { if (ch === "\r" && text[i + 1] === "\n") i++; row.push(cell); rows.push(row); row = []; cell = ""; }
     else cell += ch;
   }
   if (cell || row.length) { row.push(cell); rows.push(row); }
   return rows.filter(r => r.some(c => c.trim()));
 }
-function importItems(text) {
-  const rows = parseCsv(text);
-  if (rows.length && /name/i.test(rows[0][0])) rows.shift();
-  const have = new Map(props().map(p => [p.name.trim().toLowerCase(), p]));
-  const P = props();
-  // drop the untouched "Property 1-3" placeholders
-  for (const p of P) if (/^Property \d+$/.test(p.name) && !p.rent && !live("pay").some(e => e.prop === p.id)) remove(p.id);
-  let ord = nextOrd(props()), added = 0, updated = 0;
-  const shares = txt => (txt || "").split(";").map(x => x.trim()).filter(Boolean).map(x => { const m = x.match(/^(.*?)[\s:]+([\d.]+)\s*%?$/); return m ? { name: m[1].trim(), pct: parseFloat(m[2]) } : null; }).filter(Boolean);
-  for (const [name, type, amount, sh, shBase] of rows) {
-    const n = (name || "").trim(); if (!n) continue;
-    const c = toCents(amount || ""), t = (type || "").trim() || "Rent";
-    const old = have.get(n.toLowerCase());
-    const extra = {};
-    if (sh && sh.trim()) { extra.shares = shares(sh); extra.shareBase = toCents(shBase || "") || null; }
-    if (old) { const { id, ...b } = old; put(id, Object.assign(b, { rent: c, ptype: t }, extra)); updated++; }
-    else { put("P" + uid(), Object.assign({ k: "prop", name: n, rent: c, ptype: t, ord: ord++ }, extra)); added++; }
+// Shareholders in a list cell: "Bidu 15; Sabu 15", "Bidu 15%, Sabu 15%", "15% Bidu", "Joe=25", "Joe: 25"
+function parseShares(txt) {
+  const list = [], bad = [];
+  for (const part of txt.split(/[;,]/).map(x => x.trim()).filter(Boolean)) {
+    let m = part.match(/^(.*?[^\d\s.:=%-].*?)\s*[:=-]?\s*(\d+(?:\.\d+)?)\s*%?$/), name = "", pct = 0;
+    if (m) { name = m[1].trim(); pct = +m[2]; }
+    else if ((m = part.match(/^(\d+(?:\.\d+)?)\s*%?\s*[:=-]?\s*(.*[^\d\s.].*)$/))) { pct = +m[1]; name = m[2].trim(); }
+    if (name && pct > 0 && pct <= 100) list.push({ name, pct }); else bad.push(part);
   }
-  return { added, updated };
+  return { list, bad };
+}
+// Import, step 1: read the file and work out what would change, without changing anything. Columns are found by their
+// titles: Name (or Item) and Monthly amount (or Amount) are needed; Type, Shareholders and Shares split are optional.
+function planImport(text) {
+  text = text.replace(/^﻿/, "");
+  const line = text.split(/\r\n|\n|\r/, 1)[0], n = ch => line.split(ch).length - 1;
+  const rows = parseCsv(text, n("\t") > n(",") ? "\t" : n(";") > n(",") ? ";" : ",");
+  const head = (rows[0] || []).map(h => h.trim().toLowerCase().replace(/[’`]/g, "'").replace(/\s+/g, " "));
+  const col = (...names) => { for (const x of names) { const i = head.indexOf(x); if (i >= 0) return i; } return -1; };
+  const C = { name: col("name", "item"), type: col("type", "what it's for", "what its for"), amt: col("monthly amount", "amount due", "amount"), sh: col("shareholders"), base: col("shares split", "amount the shares split") };
+  if (head.includes("date") || head.includes("month")) return { error: "That file is a report from this app, not the item list. The list needs Name and Monthly amount columns." };
+  if (C.name < 0 || C.amt < 0) return { error: "Couldn't read that list. Its first row needs the column titles Name and Monthly amount." };
+  const cur = curYm(), all = props(), bySrc = new Map(), byName = new Map(), work = new Map(), fresh = new Set(), kept = new Set(), touched = new Set();
+  for (const p of all) { if (p.src) bySrc.set(p.src, p.id); byName.set(p.name.trim().toLowerCase(), p.id); }
+  const skipped = [], warn = [], stopped = [];
+  let ord = nextOrd(all);
+  rows.slice(1).forEach((r, i) => {
+    const cell = j => j < 0 ? "" : String(r[j] || "").trim(), name = cell(C.name);
+    if (!name) return;
+    const key = name.toLowerCase(), raw = cell(C.amt), c = raw === "" ? null : toCents(raw);
+    if (r.slice(head.length).some(x => x.trim())) { skipped.push(`row ${i + 2} (${name}: more cells than column titles; put amounts with commas in quotes)`); return; }
+    if (raw !== "" && c === null) { skipped.push(`row ${i + 2} (${name}: amount "${raw}")`); return; }
+    if (/^\$?\d{1,3}$/.test(raw) && /^\d{3}(\.\d{1,2})?$/.test(String(r[C.amt + 1] || "").trim())) { skipped.push(`row ${i + 2} (${name}: amount split by its comma; put amounts with commas in quotes)`); return; }
+    const t = canonType(cell(C.type)), shTxt = cell(C.sh), bTxt = cell(C.base);
+    let sh = null;
+    if (shTxt) {
+      const { list, bad } = parseShares(shTxt), tot = sum(list.map(x => x.pct));
+      bad.forEach(b => warn.push(`${name}: couldn't read "${b}"`));
+      if (list.length && Math.abs(tot - 100) > 1e-6) warn.push(`${name}: shares add up to ${+tot.toFixed(2)}%`);
+      let b = bTxt ? toCents(bTxt) : null;
+      if (bTxt && !b) { warn.push(`${name}: couldn't read the shares split "${bTxt}"`); b = null; }
+      if (list.length) sh = { shares: list, base: b };
+    }
+    const id = bySrc.get(key) || byName.get(key);
+    if (!id) {   // a new item, tracked from this month on
+      const nid = "P" + uid(), p = { k: "prop", name, src: key, rent: c, ptype: t || "Rent", ord: ord++, from: cur };
+      if (sh) { p.shares = sh.shares; p.shareBase = sh.base; }
+      work.set(nid, p); fresh.add(nid); bySrc.set(key, nid); byName.set(key, nid);
+      return;
+    }
+    if (fresh.has(id)) {   // the same name twice in the file: one item, the later row wins
+      const p = work.get(id); p.rent = c; if (t) p.ptype = t; if (sh) { p.shares = sh.shares; p.shareBase = sh.base; }
+      return;
+    }
+    const p = work.get(id) || (({ id: _, ...b }) => b)(all.find(x => x.id === id));
+    if (p.end && p.end <= cur) { if (!stopped.includes(p.name)) stopped.push(p.name); return; }
+    p.src = key;
+    // a new amount counts from this month on; earlier months keep theirs
+    if (c !== null && c !== dueOf(p, cur)) p.amts = Object.assign({}, p.amts || {}, { [cur]: c });
+    // type and shareholders are filled in only when the item has none: her own changes in the app stay
+    if (t && !p.ptype) p.ptype = t; else if (t && itemType(p) !== t) kept.add(id);
+    if (sh) {
+      const has = (p.shares || []).length || Object.values(p.shareHist || {}).some(x => (x.shares || []).length);
+      if (!has) p.shareHist = Object.assign({}, p.shareHist || {}, { [cur]: sh });
+      else if (JSON.stringify(sharesOf(p, cur)) !== JSON.stringify(sh)) kept.add(id);
+    }
+    work.set(id, p); touched.add(id);
+  });
+  // matched items that wouldn't change are left alone
+  let same = 0;
+  for (const id of touched) { const { u, ...o } = db.items[id], { u: _, ...w } = work.get(id); if (JSON.stringify(o) === JSON.stringify(w)) { work.delete(id); same++; } }
+  const added = fresh.size, updated = touched.size - same, s = x => x === 1 ? "" : "s";
+  if (!added && !updated) return { error: same ? `Everything in that list already matches (${same} item${s(same)}).` : "Nothing was imported." + (skipped.length ? " Skipped: " + skipped.join("; ") : stopped.length ? " Not tracked any more: " + stopped.join(", ") : "") };
+  // the untouched "Property 1-3" placeholders go once something real comes in
+  const drop = all.filter(p => /^Property \d+$/.test(p.name) && !work.has(p.id) && !p.rent && !Object.values(p.amts || {}).some(Boolean) && !live("pay").some(e => e.prop === p.id) && !live("exp").some(e => e.prop === p.id)).map(p => p.id);
+  const q = [`This will add ${added} new item${s(added)} and update ${updated}.` + (same ? ` ${same} already match.` : "")];
+  if (kept.size) q.push(`Types or shareholders you changed in the app stay as they are on ${kept.size} item${s(kept.size)}.`);
+  if (skipped.length) q.push(`Skipped rows: ${skipped.join("; ")}.`);
+  if (warn.length) q.push(`Check the shareholders: ${warn.join("; ")}.`);
+  if (stopped.length) q.push(`Not tracked any more, left as they are: ${stopped.join(", ")}.`);
+  q.push("Continue?");
+  return { work, drop, question: q.join("\n\n"), result: `Imported: ${added} new, ${updated} updated` + (kept.size ? ` · kept your changes on ${kept.size} item${s(kept.size)}` : "") };
+}
+// Import, step 2: save everything at once; the returned function undoes it
+function applyImport(plan) {
+  const before = [];
+  for (const [id, it] of plan.work) { before.push([id, db.items[id] ? Object.assign({}, db.items[id]) : null]); put(id, it, true); }
+  for (const id of plan.drop) { before.push([id, Object.assign({}, db.items[id])]); put(id, Object.assign({}, db.items[id], { del: true }), true); }
+  save(); Sync.soon();
+  return () => { for (const [id, b] of before) put(id, b ? Object.assign({}, b) : Object.assign({}, db.items[id], { del: true }), true); save(); Sync.soon(); };
 }
 
 // ---------- reports: any date range, all ATM locations or one ----------
@@ -768,7 +942,7 @@ function reportData() {
   return { L, names, entries, firsts, days, per, add, out, comm };
 }
 function rentReportData() {
-  const typeOk = p => rep.ptype === "all" || (rep.ptype === "Other" ? !PTYPES.includes(p.ptype || "Rent") : (p.ptype || "Rent") === rep.ptype);
+  const typeOk = p => rep.ptype === "all" || (rep.ptype === "Other" ? !PTYPES.includes(itemType(p)) : itemType(p) === rep.ptype);
   const P = props().filter(p => (rep.prop === "all" || p.id === rep.prop) && typeOk(p)), names = new Map(P.map(p => [p.id, p.name]));
   const inRange = live("pay").filter(e => names.has(e.prop)).map(e => Object.assign({ date: e.ym + "-" + pad(e.day) }, e))
     .filter(e => e.date >= rep.from && e.date <= rep.to).sort((a, b) => a.date.localeCompare(b.date) || (a.at || 0) - (b.at || 0));
@@ -795,6 +969,9 @@ function rentReportData() {
 }
 
 function reportsPage() {
+  // a saved filter pointing to a removed item or location goes back to "all"
+  if (rep.prop !== "all" && !props().some(p => p.id === rep.prop)) rep.prop = "all";
+  if (rep.loc !== "all" && !locs().some(l => l.id === rep.loc)) rep.loc = "all";
   const isRent = rep.kind === "rent";
   const when = rep.from === rep.to ? nice(rep.from) : nice(rep.from) + " – " + nice(rep.to);
   const printed = new Date().toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
@@ -905,8 +1082,8 @@ function reportsPage() {
   } else if (rentTable) {
     // Her monthly sheet: each item, amount due, Paid Y/N (automatic), Deposited Y/N and which account
     const k = rep.from.slice(0, 7), mon = monthName(k);
-    const typeOk = p => rep.ptype === "all" || (rep.ptype === "Other" ? !PTYPES.includes(p.ptype || "Rent") : (p.ptype || "Rent") === rep.ptype);
-    const P = props().filter(p => (rep.prop === "all" || p.id === rep.prop) && typeOk(p));
+    const typeOk = p => rep.ptype === "all" || (rep.ptype === "Other" ? !PTYPES.includes(itemType(p)) : itemType(p) === rep.ptype);
+    const P = propsIn(k).filter(p => (rep.prop === "all" || p.id === rep.prop) && typeOk(p));
     const rows = P.map(p => ({ p, s: rentSums(k, p), x: expenses(k, p.id) })), hasShares = true, hasExp = true;
     const xsum = r => r.x.reduce((a, e) => a + e.cents, 0);
     const yn = s => s.status === "paid" ? `<b class="yes">Y</b>` : s.status === "part" ? `<b class="part">Part</b>` : `<b class="no">N</b>`;
@@ -915,13 +1092,13 @@ function reportsPage() {
     body = `<div class="ptitle"><span class="tag rent">Monthly sheet</span><h2>${esc(mon)}</h2><p class="note printonly">Printed ${esc(printed)}</p></div>
     <div class="xwrap"><table class="st2">
       <thead><tr><th class="l">Item</th><th>Amount due</th><th>Paid<br>Y/N</th><th>Amount paid</th><th>Deposited<br>Y/N</th><th class="l">Cash / bank account</th>${hasShares ? `<th class="l">Shareholders</th>` : ""}${hasExp ? `<th class="l">Additional expenses</th>` : ""}</tr></thead>
-      <tbody>${rows.map(({ p, s, x }) => `<tr><td class="l">${esc(p.name)}<br><span class="ptag">${esc(p.ptype || "Rent")}</span></td><td>${s.due ? money(s.due) : "—"}</td><td class="c">${yn(s)}</td><td>${s.got ? money(s.got) : ""}</td><td class="c">${dyn(s)}</td><td class="l">${esc(s.accts.join(", "))}</td>${hasShares ? `<td class="l sh">${shareList(p, s.due || 0).map(x => `<span>${esc(x.name)} ${x.pct}% · ${money(x.amt)}</span>`).join("")}</td>` : ""}${hasExp ? `<td class="l sh">${x.map(e => `<span>${money(e.cents)} · ${esc(e.desc || "")}</span>`).join("")}</td>` : ""}</tr>`).join("")}</tbody>
+      <tbody>${rows.map(({ p, s, x }) => `<tr><td class="l">${esc(p.name)}<br><span class="ptag">${esc(itemType(p))}</span></td><td>${s.due === null ? "—" : money(s.due)}</td><td class="c">${yn(s)}</td><td>${s.got ? money(s.got) : ""}</td><td class="c">${dyn(s)}</td><td class="l">${esc(s.accts.join(", "))}</td>${hasShares ? `<td class="l sh">${shareList(p, k, s.due).map(x => `<span>${esc(x.name)} ${esc(x.pct)}% · ${money(x.amt)}</span>`).join("")}</td>` : ""}${hasExp ? `<td class="l sh">${x.map(e => `<span>${money(e.cents)} · ${esc(e.desc || "")}</span>`).join("")}</td>` : ""}</tr>`).join("")}</tbody>
       <tfoot><tr><td class="l">Total</td><td>${money(T.due)}</td><td></td><td>${money(T.got)}</td><td></td><td></td>${hasShares ? "<td></td>" : ""}${hasExp ? `<td class="l">${money(rows.reduce((a, r) => a + xsum(r), 0))}</td>` : ""}</tr></tfoot>
     </table></div>`;
     file = `monthly-sheet-${k}.csv`;
     makeCsv = () => {
       const out = [[mon], ["Item", "Type", "Amount due", "Paid Y/N", "Amount paid", "Deposited Y/N", "Cash / bank account", "Shareholders", "Additional expenses", "Expense details"]];
-      for (const { p, s, x } of rows) out.push([p.name, p.ptype || "Rent", s.due ? plain(s.due) : "", s.status === "paid" ? "Y" : s.status === "part" ? "Part" : "N", plain(s.got), s.dep === "yes" ? "Y" : s.dep === "part" ? "Part" : s.dep === "no" ? "N" : "", s.accts.join("; "), shareList(p, s.due || 0).map(x => `${x.name} ${x.pct}% ${plain(x.amt)}`).join("; "), x.length ? plain(x.reduce((a, e) => a + e.cents, 0)) : "", x.map(e => `${plain(e.cents)} ${e.desc || ""}`).join("; ")]);
+      for (const { p, s, x } of rows) out.push([p.name, itemType(p), s.due === null ? "" : plain(s.due), s.status === "paid" ? "Y" : s.status === "part" ? "Part" : "N", plain(s.got), s.dep === "yes" ? "Y" : s.dep === "part" ? "Part" : s.dep === "no" ? "N" : "", s.accts.join("; "), shareList(p, k, s.due).map(x => `${x.name} ${x.pct}% ${plain(x.amt)}`).join("; "), x.length ? plain(x.reduce((a, e) => a + e.cents, 0)) : "", x.map(e => `${plain(e.cents)} ${e.desc || ""}`).join("; ")]);
       out.push(["Total", "", plain(T.due), "", plain(T.got)]);
       return csv(out);
     };
@@ -1016,9 +1193,9 @@ function monthCsv(k) {
 }
 function rentCsv(k) {
   const rows = [[monthName(k)], ["Item", "Type", "Amount due", "Paid Y/N", "Amount paid", "Still owed", "Deposited Y/N", "Cash / bank account"]];
-  for (const p of props()) { const s = rentSums(k, p); rows.push([p.name, p.ptype || "Rent", s.due ? plain(s.due) : "", s.status === "paid" ? "Y" : s.status === "part" ? "Part" : "N", plain(s.got), plain(s.left), s.dep === "yes" ? "Y" : s.dep === "part" ? "Part" : s.dep === "no" ? "N" : "", s.accts.join("; ")]); }
+  for (const p of propsIn(k)) { const s = rentSums(k, p); rows.push([p.name, itemType(p), s.due === null ? "" : plain(s.due), s.status === "paid" ? "Y" : s.status === "part" ? "Part" : "N", plain(s.got), plain(s.left), s.dep === "yes" ? "Y" : s.dep === "part" ? "Part" : s.dep === "no" ? "N" : "", s.accts.join("; ")]); }
   rows.push([], ["Date", "Item", "Payment type", "Amount", "Done by", "Deposited", "Cash / bank account"]);
-  for (const p of props()) for (const e of payments(k, p.id)) rows.push([mdy(k, e.day), p.name, ptypeOf(e), plain(e.cents), e.by || "", e.dep ? "Y" : "N", e.acct || ""]);
+  for (const p of propsIn(k)) for (const e of payments(k, p.id)) rows.push([mdy(k, e.day), p.name, ptypeOf(e), plain(e.cents), e.by || "", e.dep ? "Y" : "N", e.acct || ""]);
   return csv(rows);
 }
 function allCsv() {
@@ -1081,7 +1258,7 @@ function backupPage() {
     <button class="btn ghost" id="ca" type="button">Everything, every month</button>
 
     <h3>Rent &amp; payments list</h3>
-    <p class="note">Load the list of monthly items (name, type, amount due) from a spreadsheet file (CSV). Items with the same name get their amounts updated.</p>
+    <p class="note">Load the list of monthly items from a spreadsheet file (CSV) with Name and Monthly amount columns (Type, Shareholders and Shares split are optional). Items already here get the new amounts from this month on; types and shareholders you changed in the app are kept.</p>
     <label class="btn ghost" for="imp">Import list…</label>
     <input id="imp" type="file" accept=".csv,text/csv,text/plain" hidden>
 
@@ -1116,12 +1293,18 @@ function backupPage() {
   $("#cr").onclick = () => giveFile(`rent-${ym}.csv`, rentCsv(ym), "text/csv");
   $("#ca").onclick = () => giveFile(`tracker-all-${stamp()}.csv`, allCsv(), "text/csv");
   $("#imp").onchange = async ev => {
-    const file = ev.target.files[0]; if (!file) return;
+    const file = ev.target.files[0]; ev.target.value = ""; if (!file) return;
+    let plan;
     try {
-      const r = importItems(await file.text());
-      if (!r.added && !r.updated) throw 0;
-      toast(`Imported: ${r.added} new, ${r.updated} updated`); location.hash = "#rent";
-    } catch (e) { toast("Couldn't read that list. It needs Name, Type, Monthly amount columns."); }
+      let text = await file.text();
+      if (text.includes("\uFFFD")) text = new TextDecoder("windows-1252").decode(await file.arrayBuffer());   // saved by older Excel
+      plan = planImport(text);
+    } catch (e) { plan = { error: "Couldn't read that file." }; }
+    if (plan.error) { toast(plan.error); return; }
+    if (!confirm(plan.question)) return;
+    const undo = applyImport(plan);
+    location.hash = "#rent";
+    toast(plan.result, undo);
   };
   $("#rf").onchange = async ev => {
     const file = ev.target.files[0]; if (!file) return;
