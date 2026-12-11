@@ -117,16 +117,21 @@ function sums(k, loc) {
 }
 
 // ---------- toast with undo ----------
-let tt, undoFn;
+let tt, undoFn, toastAt = 0, toastHash = "";
 function toast(msg, undo) {
   $("#toast-t").textContent = msg;
-  undoFn = undo;
+  undoFn = undo; toastAt = Date.now(); toastHash = location.hash;
   $("#toast-undo").hidden = !undo;
   $("#toast").classList.add("on");
   clearTimeout(tt);
-  tt = setTimeout(() => $("#toast").classList.remove("on"), undo ? 6000 : 3500);
+  tt = setTimeout(hideToast, undo ? 6000 : 3500);
 }
-$("#toast-undo").onclick = () => { if (undoFn) { undoFn(); undoFn = null; render(); } $("#toast").classList.remove("on"); };
+function hideToast() { $("#toast").classList.remove("on"); undoFn = null; clearTimeout(tt); }
+$("#toast-undo").onclick = () => {
+  if (Date.now() - toastAt < 600) return;   // too soon to be meant: a second tap on the Save button under it
+  const f = undoFn; hideToast();
+  if (f) { f(); renderKeep(); }   // keeps what she has started typing for the next entry
+};
 
 // ---------- month switcher ----------
 function shiftMonth(d) {
@@ -319,13 +324,14 @@ function dayByDay(L) {
   </details></li>`).join("")}</ul>`;
 }
 
-let entryType = "in";
+let entryType = "in", locOpen = null;   // locOpen: the location page on screen; opening one starts on "Cash added"
 const PEOPLE = ["Anu", "Shaju", "Emmanuel"];
 let doneBy = localStorage.getItem("atm-by") || "";
 const byTxt = e => e.by ? " · " + esc(e.by) : "";
 function locPage(id) {
   const l = locs().find(x => x.id === id);
   if (!l) { location.hash = "#atm"; return; }
+  if (locOpen !== id) { locOpen = id; entryType = "in"; }
   const s = sums(ym, id), mon = MONTHS[ym.slice(5) - 1];
   const list = atmEntries(ym, id).map(e =>
     `<li><span class="d">${mon.slice(0, 3)} ${e.day}</span>
@@ -376,14 +382,14 @@ function locPage(id) {
   $("#fstart").onsubmit = ev => {
     ev.preventDefault();
     const v = $("#start").value.trim(), c = v === "" ? null : toCents(v);
-    if (v !== "" && c === null) { toast(AMT_HINT); return; }
+    if (v !== "" && c === null) { toast(AMT_HINT); focusField($("#start")); return; }
     put("s|" + ym + "|" + id, { k: "start", ym, loc: id, cents: c });
     document.activeElement.blur(); render(); toast(c === null ? "1st balance cleared" : "1st balance saved: " + money(c));
   };
   $("#fcomm").onsubmit = ev => {
     ev.preventDefault();
     const v = $("#comm").value.trim(), c = v === "" ? null : toCents(v);
-    if (v !== "" && c === null) { toast(AMT_HINT); return; }
+    if (v !== "" && c === null) { toast(AMT_HINT); focusField($("#comm")); return; }
     put("c|" + ym + "|" + id, { k: "comm", ym, loc: id, cents: c, chk: $("#chk").value.trim() });
     document.activeElement.blur(); render(); toast(c === null ? "Commission cleared" : "Commission saved: " + money(c));
   };
@@ -399,8 +405,8 @@ function locPage(id) {
     ev.preventDefault();
     if (tooSoon("entry")) return;
     const c = toCents($("#amt").value), day = parseInt($("#day").value, 10);
-    if (!c) { toast(AMT_HINT); return; }
-    if (!(day >= 1 && day <= daysIn(ym))) { toast("Pick a day from 1 to " + daysIn(ym)); return; }
+    if (!c) { toast(AMT_HINT); focusField($("#amt")); return; }
+    if (!(day >= 1 && day <= daysIn(ym))) { toast("Pick a day from 1 to " + daysIn(ym)); focusField($("#day")); return; }
     if (!doneBy) { toast("Tap who did it: " + PEOPLE.join(", ")); return; }
     const eid = uid(), type = entryType;
     put(eid, { k: "atm", ym, loc: id, type, cents: c, day, by: doneBy, at: Date.now() }); justSaved("entry");
@@ -1361,10 +1367,12 @@ function backupPage() {
 // ---------- router ----------
 function render() {
   $("#mlabel").textContent = monthName(ym);
+  padTop();
   let h = location.hash.slice(1) || "atm";
   if (h === "home") h = "atm";
   if (h.startsWith("loc/")) h = "atm/" + h.slice(4);
   if (!h.startsWith("rent/")) payPage = null;
+  if (!h.startsWith("atm/")) locOpen = null;
   const tab = h.split("/")[0] === "rent" ? "rent" : h === "backup" ? "backup" : h === "reports" ? "reports" : "atm";
   document.body.classList.toggle("no-month", tab === "reports");
   document.querySelectorAll(".tabs a").forEach(a => a.dataset.t === tab ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
@@ -1376,7 +1384,13 @@ function render() {
   else atmHome();
 }
 let lastHash = location.hash;
-window.addEventListener("hashchange", () => { render(); if (location.hash !== lastHash) { scrollTo(0, 0); lastHash = location.hash; } });
+window.addEventListener("hashchange", () => {
+  if (location.hash !== toastHash) hideToast();   // an Undo belongs to the screen it was shown on
+  render(); if (location.hash !== lastHash) { scrollTo(0, 0); lastHash = location.hash; }
+});
+// Boxes scrolled into view stop below the sticky header (its height changes with the safe area and text size)
+const padTop = () => { const t = $(".top"); document.documentElement.style.scrollPaddingTop = (getComputedStyle(t).position === "sticky" ? t.offsetHeight : 0) + 8 + "px"; };
+window.addEventListener("resize", padTop);
 render();
 
 // Updates: check for a new version whenever the app is opened or brought back, and reload once it's installed.
