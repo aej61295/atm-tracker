@@ -809,13 +809,13 @@ function bindQuickEdits(id, obj) {
     const A = ["Cash", ...accounts().filter(a => a.toLowerCase() !== "cash")];
     li.classList.add("editing");
     li.innerHTML = `<form class="qe2">
-      <div class="two"><div><label>Amount</label><div class="money"><input name="amt" inputmode="decimal" value="${(e.cents / 100).toFixed(2)}"></div></div>
-      <div><label>Day</label><input name="day" type="number" inputmode="numeric" min="1" max="${daysIn(e.ym)}" value="${e.day}"></div></div>
-      ${isExp ? `<label>Description</label><input name="desc" value="${esc(e.desc || "")}">` : isPay ? `<label>Payment type</label><input name="ptype" list="qtypes" value="${esc(ptypeOf(e))}"><datalist id="qtypes">${PTYPES.map(t => `<option value="${t}">`).join("")}</datalist>`
-        : `<label>Type</label><select name="type"><option value="in"${e.type === "in" ? " selected" : ""}>Cash added</option><option value="out"${e.type === "out" ? " selected" : ""}>Withdrawal from bank</option></select>`}
-      <label>Done by</label><select name="by"><option value="">—</option>${PEOPLE.map(n => `<option${e.by === n ? " selected" : ""}>${n}</option>`).join("")}</select>
-      ${isPay ? `<div class="two"><div><label>Deposited?</label><select name="dep"><option value="1"${e.dep ? " selected" : ""}>Yes</option><option value=""${e.dep ? "" : " selected"}>Not yet</option></select></div>
-        <div><label>Cash / bank account</label><input name="acct" list="qaccts" value="${esc(e.acct || "")}" placeholder="optional"><datalist id="qaccts">${A.map(a => `<option value="${esc(a)}">`).join("")}</datalist></div></div>` : ""}
+      <div class="two"><div><label for="qamt">Amount</label><div class="money"><input name="amt" id="qamt" inputmode="decimal" value="${(e.cents / 100).toFixed(2)}"></div></div>
+      <div><label for="qday">Day</label><input name="day" id="qday" type="number" inputmode="numeric" min="1" max="${daysIn(e.ym)}" value="${e.day}"></div></div>
+      ${isExp ? `<label for="qdesc">Description</label><input name="desc" id="qdesc" value="${esc(e.desc || "")}">` : isPay ? `<label for="qptype">Payment type</label><input name="ptype" id="qptype" list="qtypes" value="${esc(ptypeOf(e))}"><datalist id="qtypes">${PTYPES.map(t => `<option value="${t}">`).join("")}</datalist>`
+        : `<label for="qtype">Type</label><select name="type" id="qtype"><option value="in"${e.type === "in" ? " selected" : ""}>Cash added</option><option value="out"${e.type === "out" ? " selected" : ""}>Withdrawal from bank</option></select>`}
+      <label for="qby">Done by</label><select name="by" id="qby"><option value="">—</option>${PEOPLE.map(n => `<option${e.by === n ? " selected" : ""}>${n}</option>`).join("")}</select>
+      ${isPay ? `<div class="two"><div><label for="qdep">Deposited?</label><select name="dep" id="qdep"><option value="1"${e.dep ? " selected" : ""}>Yes</option><option value=""${e.dep ? "" : " selected"}>Not yet</option></select></div>
+        <div><label for="qacct">Cash / bank account</label><input name="acct" id="qacct" list="qaccts" value="${esc(e.acct || "")}" placeholder="optional"><datalist id="qaccts">${A.map(a => `<option value="${esc(a)}">`).join("")}</datalist></div></div>` : ""}
       <div class="two"><button class="btn" type="submit">Save changes</button><button class="btn ghost" type="button" data-cancel>Cancel</button></div>
     </form>`;
     const f = li.querySelector("form");
