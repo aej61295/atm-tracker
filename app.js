@@ -1158,7 +1158,7 @@ function reportsPage() {
     const T = L.map(l => tot(l.id));
     body = `<div class="ptitle"><span class="tag atm">ATM monthly table</span><h2>Month: ${esc(mon)}</h2>${rep.by === "all" ? "" : `<p class="rtitle">Done by ${esc(rep.by)}</p>`}<p class="note printonly">Printed ${esc(printed)}</p></div>
     <p class="note noprint">Scroll sideways to see every location. Cash added is in green, withdrawal from bank ("wd") in red.</p>
-    <div class="xwrap"><table class="xt">
+    <div class="xwrap tall"><table class="xt">
       <thead><tr><th>Locations</th>${L.map(l => `<th>${esc(l.name)}</th>`).join("")}</tr></thead>
       <tbody>
         <tr class="bb"><th>Beginning balance</th>${L.map(l => { const v = startOf(k, l.id); return `<td>${v === null ? "" : amt(v)}</td>`; }).join("")}</tr>
@@ -1220,7 +1220,7 @@ function reportsPage() {
     const dyn = s => s.dep === "yes" ? `<b class="yes">Y</b>` : s.dep === "part" ? `<b class="part">Part</b>` : s.dep === "no" ? `<b class="no">N</b>` : "";
     const T = rows.reduce((a, r) => ({ due: a.due + (r.s.due || 0), got: a.got + r.s.got }), { due: 0, got: 0 });
     body = `<div class="ptitle"><span class="tag rent">Monthly sheet</span><h2>${esc(mon)}</h2><p class="note printonly">Printed ${esc(printed)}</p></div>
-    <div class="xwrap"><table class="st2">
+    <div class="xwrap tall"><table class="st2">
       <thead><tr><th class="l">Item</th><th>Amount due</th><th>Paid<br>Y/N</th><th>Amount paid</th><th>Deposited<br>Y/N</th><th class="l">Cash / bank account</th>${hasShares ? `<th class="l">Shareholders</th>` : ""}${hasExp ? `<th class="l">Additional expenses</th>` : ""}</tr></thead>
       <tbody>${rows.map(({ p, s, x }) => `<tr><td class="l">${esc(p.name)}<br><span class="ptag">${esc(itemType(p))}</span></td><td>${s.due === null ? "—" : money(s.due)}</td><td class="c">${yn(s)}</td><td>${s.got ? money(s.got) : ""}</td><td class="c">${dyn(s)}</td><td class="l">${esc(s.accts.join(", "))}</td>${hasShares ? `<td class="l sh">${shareList(p, k, s.due).map(x => `<span>${esc(x.name)} ${esc(x.pct)}% · ${money(x.amt)}</span>`).join("")}</td>` : ""}${hasExp ? `<td class="l sh">${x.map(e => `<span>${money(e.cents)} · ${esc(e.desc || "")}</span>`).join("")}</td>` : ""}</tr>`).join("")}</tbody>
       <tfoot><tr><td class="l">Total</td><td>${money(T.due)}</td><td></td><td>${money(T.got)}</td><td></td><td></td>${hasShares ? "<td></td>" : ""}${hasExp ? `<td class="l">${money(rows.reduce((a, r) => a + xsum(r), 0))}</td>` : ""}</tr></tfoot>

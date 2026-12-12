@@ -137,7 +137,7 @@ table.t td.l,table.t th.l{text-align:left}
   @page{margin:14mm}
   @page wide{size:landscape;margin:8mm}
   body.wide-print main{page:wide}
-  .xwrap{overflow:visible!important}
+  .xwrap{overflow:visible!important;max-height:none!important}
   .xt{font-size:6pt!important;width:100%;table-layout:auto}
   .xt th,.xt td{padding:2px 3px!important;min-width:0!important;position:static!important;background:#fff!important;color:#000!important;border:1px solid #888!important}
   .xt .in,.xt .out{color:#000!important}
@@ -200,6 +200,8 @@ table.t .by{display:inline-block;font:600 13px Barlow,sans-serif;color:var(--pk)
 .mpick span{font:700 24px "Barlow Condensed",sans-serif}
 .mpick button{width:52px;height:48px;border:1.5px solid var(--line);border-radius:12px;background:var(--bg);color:var(--ink);font-size:26px;cursor:pointer}
 .xwrap{overflow-x:auto;border:1px solid var(--line);border-radius:10px;-webkit-overflow-scrolling:touch}
+/* the Monthly table and Monthly sheet fit on screen and scroll inside, so their column titles stay in view */
+.xwrap.tall{max-height:calc(100vh - 150px);max-height:calc(100dvh - 130px - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px))}
 .xt{border-collapse:separate;border-spacing:0;font-variant-numeric:tabular-nums;font-size:15px}
 .xt th,.xt td{padding:6px 10px;border-bottom:1px solid var(--line);border-right:1px solid var(--line);white-space:nowrap;text-align:right;min-width:5.5em}
 .xt thead th{background:var(--sign);color:#fff;font:700 16px "Barlow Condensed",sans-serif;text-align:center;position:sticky;top:0}
