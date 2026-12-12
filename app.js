@@ -867,9 +867,9 @@ function sharesHtml(p, s) {
     <p class="note">Leave it blank to split the amount due.${h.base && s.due && h.base > s.due ? ` <b class="out">This is more than the ${money(s.due)} due.</b>` : ""}</p>
     <div id="shares">${L.map((x, i) => `<div class="shrow"><input aria-label="Shareholder name" value="${esc(x.name)}" data-sn="${i}" placeholder="Name"><div class="pct"><input aria-label="Percent" inputmode="decimal" value="${esc(x.pct)}" data-sp="${i}"><span>%</span></div><button type="button" class="x" data-sx="${i}" aria-label="Remove ${esc(x.name)}">×</button></div>`).join("")}</div>
     <button type="button" class="btn ghost sm" id="shadd">+ Add shareholder</button>
-    ${L.length ? `<table class="t shtab"><thead><tr><th>Shareholder</th><th>%</th><th>Share of ${money(base)}</th><th>Share of paid</th></tr></thead><tbody>
+    ${L.length ? `<div class="xwrap shtab"><table class="t"><thead><tr><th>Shareholder</th><th>%</th><th>Share of ${money(base)}</th><th>Share of paid</th></tr></thead><tbody>
       ${L.map((x, i) => `<tr><td>${esc(x.name)}</td><td>${esc(x.pct)}%</td><td>${money(x.amt)}</td><td>${money(ofPaid[i])}</td></tr>`).join("")}
-      </tbody><tfoot><tr><td>Total</td><td class="${ok ? "" : "out"}">${+tot.toFixed(2)}%</td><td>${money(sum(L.map(x => x.amt)))}</td><td>${money(sum(ofPaid))}</td></tr></tfoot></table>
+      </tbody><tfoot><tr><td>Total</td><td class="${ok ? "" : "out"}">${+tot.toFixed(2)}%</td><td>${money(sum(L.map(x => x.amt)))}</td><td>${money(sum(ofPaid))}</td></tr></tfoot></table></div>
       ${ok ? "" : `<p class="note out">The percentages add up to ${+tot.toFixed(2)}%, not 100%.</p>`}` : ""}
     <button type="button" class="btn ghost" id="shsave"${L.length ? "" : " hidden"}>Save shareholders</button>`;
 }
@@ -1190,9 +1190,9 @@ function reportsPage() {
       ${R.firsts.length ? `<div class="wide"><div class="k">Store commission (${R.firsts.map(f => mName(f.k)).join(", ")})${all}</div><div class="v">${money(R.comm)}</div></div>` : ""}
     </div>
     <h3>Day by day</h3>
-    ${R.days.size ? `<table class="t"><thead><tr><th>Day</th><th>Cash added</th><th>Withdrawal from bank</th></tr></thead><tbody>
+    ${R.days.size ? `<div class="xwrap"><table class="t"><thead><tr><th>Day</th><th>Cash added</th><th>Withdrawal from bank</th></tr></thead><tbody>
       ${[...R.days.entries()].map(([d, x]) => `<tr><td>${niceDay(d, yr)}<br><span class="note">${x.list.map(e => (one ? "" : esc(R.names.get(e.loc))) + (one ? esc(e.by || "") : byTxt(e))).filter((v, i, a) => v && a.indexOf(v) === i).join(", ")}</span></td><td class="in">${x.add ? money(x.add) : ""}</td><td class="out">${x.out ? money(x.out) : ""}</td></tr>`).join("")}
-      </tbody><tfoot><tr><td>Total</td><td>${money(R.add)}</td><td>${money(R.out)}</td></tr></tfoot></table>`
+      </tbody><tfoot><tr><td>Total</td><td>${money(R.add)}</td><td>${money(R.out)}</td></tr></tfoot></table></div>`
       : `<p class="note">Nothing was added or withdrawn in these dates.</p>`}
     ${one ? "" : `<h3>By location</h3>
     <div class="xwrap"><table class="t"><thead><tr><th>Location</th><th>Cash added</th><th>Withdrawal from bank</th>${R.firsts.length ? "<th>Commission</th>" : ""}</tr></thead><tbody>
@@ -1252,9 +1252,9 @@ function reportsPage() {
       ${[...R.types.entries()].map(([t, c]) => `<tr><td>${esc(t)}</td><td>${money(c)}</td></tr>`).join("")}
     </tbody><tfoot><tr><td>Total</td><td>${money(R.got)}</td></tr></tfoot></table>` : ""}
     <h3>Payments, day by day</h3>
-    ${R.entries.length ? `<table class="t"><thead><tr><th>Day</th><th class="l">${one ? "Details" : "Item"}</th><th>Amount</th></tr></thead><tbody>
+    ${R.entries.length ? `<div class="xwrap"><table class="t"><thead><tr><th>Day</th><th class="l">${one ? "Details" : "Item"}</th><th>Amount</th></tr></thead><tbody>
       ${R.entries.map(e => `<tr><td>${niceDay(e.date, yr)}</td><td class="l">${one ? "" : esc(R.names.get(e.prop)) + "<br>"}${tags(e)}</td><td class="in">${money(e.cents)}</td></tr>`).join("")}
-      </tbody><tfoot><tr><td>Total</td><td></td><td>${money(R.got)}</td></tr></tfoot></table>`
+      </tbody><tfoot><tr><td>Total</td><td></td><td>${money(R.got)}</td></tr></tfoot></table></div>`
       : `<p class="note">No payments in these dates.</p>`}
     ${one ? (R.exps.length ? `<h3>Additional expenses</h3>
     <table class="t"><thead><tr><th>Day</th><th class="l">Description</th><th>Amount</th></tr></thead><tbody>
