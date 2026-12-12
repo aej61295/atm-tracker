@@ -331,9 +331,14 @@ function checkToday() {
   // a new month while she's typing: her open form still says the old month and saves there; move on the next check
   if (k !== old.ym && busy()) return;
   seenDay = { ym: k, day: d };
+  // a report left on Day, Week or Month that still shows the old day's dates moves to today's (not while she's picking dates)
+  if (rep.preset !== "custom" && !(location.hash === "#reports" && busy())) {
+    const [f, t] = [rep.from, rep.to];
+    setPreset(rep.preset, new Date(+old.ym.slice(0, 4), old.ym.slice(5) - 1, old.day));
+    if (rep.from === f && rep.to === t) setPreset(rep.preset); else [rep.from, rep.to] = [f, t];
+  }
   if (k !== old.ym) {
     if (ym === old.ym) ym = k;
-    if (rep.from.slice(0, 7) === old.ym && rep.to.slice(0, 7) === old.ym && rep.preset === "month") setPreset("month");
     if (rep.tm === old.ym) rep.tm = k;
   }
   if (!busy()) { renderKeep(); return; }
