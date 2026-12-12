@@ -910,7 +910,7 @@ function parseCsv(text, delim = ",") {
   if (cell || row.length) { row.push(cell); rows.push(row); }
   return rows.filter(r => r.some(c => c.trim()));
 }
-// Shareholders in a list cell: "Bidu 15; Sabu 15", "Bidu 15%, Sabu 15%", "15% Bidu", "Joe=25", "Joe: 25"
+// Shareholders in a list cell: "Ann 15; Bo 15", "Ann 15%, Bo 15%", "15% Ann", "Cy=25", "Cy: 25"
 function parseShares(txt) {
   const list = [], bad = [];
   for (const part of txt.split(/[;,]/).map(x => x.trim()).filter(Boolean)) {
