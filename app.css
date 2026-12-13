@@ -126,6 +126,7 @@ table.t tfoot td{font-weight:700;border-top:2px solid var(--ink)}
 .kind button.atm[aria-pressed=true]{background:var(--sign);border-color:var(--sign);color:var(--yel)}
 .kind button.rent[aria-pressed=true]{background:#13633a;border-color:#13633a;color:#fff}
 .report .acts2{margin-top:4px}
+.report .acts2 #rcsv{grid-column:1/-1}
 .ptitle{margin-top:22px;padding-top:14px;border-top:1px solid var(--line)}
 .ptitle h2{margin:4px 0 2px}
 .ptitle .rtitle{margin:0 0 12px}
