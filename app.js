@@ -2,7 +2,7 @@
 // Every change is saved on this phone first, so it works with no signal. When syncing is set up and the family
 // account is signed in, changes are copied to Supabase and to the other phone. Money is kept in whole cents.
 "use strict";
-const APP_VERSION = "18";
+const APP_VERSION = "19";
 const KEY = "atm-tracker-v2", OLD_KEY = "atm-tracker-v1";
 const $ = s => document.querySelector(s);
 const main = $("#main");
@@ -331,9 +331,14 @@ function checkToday() {
   // a new month while she's typing: her open form still says the old month and saves there; move on the next check
   if (k !== old.ym && busy()) return;
   seenDay = { ym: k, day: d };
+  // a report left on Day, Week or Month that still shows the old day's dates moves to today's (not while she's picking dates)
+  if (rep.preset !== "custom" && !(location.hash === "#reports" && busy())) {
+    const [f, t] = [rep.from, rep.to];
+    setPreset(rep.preset, new Date(+old.ym.slice(0, 4), old.ym.slice(5) - 1, old.day));
+    if (rep.from === f && rep.to === t) setPreset(rep.preset); else [rep.from, rep.to] = [f, t];
+  }
   if (k !== old.ym) {
     if (ym === old.ym) ym = k;
-    if (rep.from.slice(0, 7) === old.ym && rep.to.slice(0, 7) === old.ym && rep.preset === "month") setPreset("month");
     if (rep.tm === old.ym) rep.tm = k;
   }
   if (!busy()) { renderKeep(); return; }
@@ -809,13 +814,13 @@ function bindQuickEdits(id, obj) {
     const A = ["Cash", ...accounts().filter(a => a.toLowerCase() !== "cash")];
     li.classList.add("editing");
     li.innerHTML = `<form class="qe2">
-      <div class="two"><div><label>Amount</label><div class="money"><input name="amt" inputmode="decimal" value="${(e.cents / 100).toFixed(2)}"></div></div>
-      <div><label>Day</label><input name="day" type="number" inputmode="numeric" min="1" max="${daysIn(e.ym)}" value="${e.day}"></div></div>
-      ${isExp ? `<label>Description</label><input name="desc" value="${esc(e.desc || "")}">` : isPay ? `<label>Payment type</label><input name="ptype" list="qtypes" value="${esc(ptypeOf(e))}"><datalist id="qtypes">${PTYPES.map(t => `<option value="${t}">`).join("")}</datalist>`
-        : `<label>Type</label><select name="type"><option value="in"${e.type === "in" ? " selected" : ""}>Cash added</option><option value="out"${e.type === "out" ? " selected" : ""}>Withdrawal from bank</option></select>`}
-      <label>Done by</label><select name="by"><option value="">—</option>${PEOPLE.map(n => `<option${e.by === n ? " selected" : ""}>${n}</option>`).join("")}</select>
-      ${isPay ? `<div class="two"><div><label>Deposited?</label><select name="dep"><option value="1"${e.dep ? " selected" : ""}>Yes</option><option value=""${e.dep ? "" : " selected"}>Not yet</option></select></div>
-        <div><label>Cash / bank account</label><input name="acct" list="qaccts" value="${esc(e.acct || "")}" placeholder="optional"><datalist id="qaccts">${A.map(a => `<option value="${esc(a)}">`).join("")}</datalist></div></div>` : ""}
+      <div class="two"><div><label for="qamt">Amount</label><div class="money"><input name="amt" id="qamt" inputmode="decimal" value="${(e.cents / 100).toFixed(2)}"></div></div>
+      <div><label for="qday">Day</label><input name="day" id="qday" type="number" inputmode="numeric" min="1" max="${daysIn(e.ym)}" value="${e.day}"></div></div>
+      ${isExp ? `<label for="qdesc">Description</label><input name="desc" id="qdesc" value="${esc(e.desc || "")}">` : isPay ? `<label for="qptype">Payment type</label><input name="ptype" id="qptype" list="qtypes" value="${esc(ptypeOf(e))}"><datalist id="qtypes">${PTYPES.map(t => `<option value="${t}">`).join("")}</datalist>`
+        : `<label for="qtype">Type</label><select name="type" id="qtype"><option value="in"${e.type === "in" ? " selected" : ""}>Cash added</option><option value="out"${e.type === "out" ? " selected" : ""}>Withdrawal from bank</option></select>`}
+      <label for="qby">Done by</label><select name="by" id="qby"><option value="">—</option>${PEOPLE.map(n => `<option${e.by === n ? " selected" : ""}>${n}</option>`).join("")}</select>
+      ${isPay ? `<div class="two"><div><label for="qdep">Deposited?</label><select name="dep" id="qdep"><option value="1"${e.dep ? " selected" : ""}>Yes</option><option value=""${e.dep ? "" : " selected"}>Not yet</option></select></div>
+        <div><label for="qacct">Cash / bank account</label><input name="acct" id="qacct" list="qaccts" value="${esc(e.acct || "")}" placeholder="optional"><datalist id="qaccts">${A.map(a => `<option value="${esc(a)}">`).join("")}</datalist></div></div>` : ""}
       <div class="two"><button class="btn" type="submit">Save changes</button><button class="btn ghost" type="button" data-cancel>Cancel</button></div>
     </form>`;
     const f = li.querySelector("form");
@@ -867,9 +872,9 @@ function sharesHtml(p, s) {
     <p class="note">Leave it blank to split the amount due.${h.base && s.due && h.base > s.due ? ` <b class="out">This is more than the ${money(s.due)} due.</b>` : ""}</p>
     <div id="shares">${L.map((x, i) => `<div class="shrow"><input aria-label="Shareholder name" value="${esc(x.name)}" data-sn="${i}" placeholder="Name"><div class="pct"><input aria-label="Percent" inputmode="decimal" value="${esc(x.pct)}" data-sp="${i}"><span>%</span></div><button type="button" class="x" data-sx="${i}" aria-label="Remove ${esc(x.name)}">×</button></div>`).join("")}</div>
     <button type="button" class="btn ghost sm" id="shadd">+ Add shareholder</button>
-    ${L.length ? `<table class="t shtab"><thead><tr><th>Shareholder</th><th>%</th><th>Share of ${money(base)}</th><th>Share of paid</th></tr></thead><tbody>
+    ${L.length ? `<div class="xwrap shtab"><table class="t"><thead><tr><th>Shareholder</th><th>%</th><th>Share of ${money(base)}</th><th>Share of paid</th></tr></thead><tbody>
       ${L.map((x, i) => `<tr><td>${esc(x.name)}</td><td>${esc(x.pct)}%</td><td>${money(x.amt)}</td><td>${money(ofPaid[i])}</td></tr>`).join("")}
-      </tbody><tfoot><tr><td>Total</td><td class="${ok ? "" : "out"}">${+tot.toFixed(2)}%</td><td>${money(sum(L.map(x => x.amt)))}</td><td>${money(sum(ofPaid))}</td></tr></tfoot></table>
+      </tbody><tfoot><tr><td>Total</td><td class="${ok ? "" : "out"}">${+tot.toFixed(2)}%</td><td>${money(sum(L.map(x => x.amt)))}</td><td>${money(sum(ofPaid))}</td></tr></tfoot></table></div>
       ${ok ? "" : `<p class="note out">The percentages add up to ${+tot.toFixed(2)}%, not 100%.</p>`}` : ""}
     <button type="button" class="btn ghost" id="shsave"${L.length ? "" : " hidden"}>Save shareholders</button>`;
 }
@@ -1158,7 +1163,7 @@ function reportsPage() {
     const T = L.map(l => tot(l.id));
     body = `<div class="ptitle"><span class="tag atm">ATM monthly table</span><h2>Month: ${esc(mon)}</h2>${rep.by === "all" ? "" : `<p class="rtitle">Done by ${esc(rep.by)}</p>`}<p class="note printonly">Printed ${esc(printed)}</p></div>
     <p class="note noprint">Scroll sideways to see every location. Cash added is in green, withdrawal from bank ("wd") in red.</p>
-    <div class="xwrap"><table class="xt">
+    <div class="xwrap tall"><table class="xt">
       <thead><tr><th>Locations</th>${L.map(l => `<th>${esc(l.name)}</th>`).join("")}</tr></thead>
       <tbody>
         <tr class="bb"><th>Beginning balance</th>${L.map(l => { const v = startOf(k, l.id); return `<td>${v === null ? "" : amt(v)}</td>`; }).join("")}</tr>
@@ -1190,9 +1195,9 @@ function reportsPage() {
       ${R.firsts.length ? `<div class="wide"><div class="k">Store commission (${R.firsts.map(f => mName(f.k)).join(", ")})${all}</div><div class="v">${money(R.comm)}</div></div>` : ""}
     </div>
     <h3>Day by day</h3>
-    ${R.days.size ? `<table class="t"><thead><tr><th>Day</th><th>Cash added</th><th>Withdrawal from bank</th></tr></thead><tbody>
+    ${R.days.size ? `<div class="xwrap"><table class="t"><thead><tr><th>Day</th><th>Cash added</th><th>Withdrawal from bank</th></tr></thead><tbody>
       ${[...R.days.entries()].map(([d, x]) => `<tr><td>${niceDay(d, yr)}<br><span class="note">${x.list.map(e => (one ? "" : esc(R.names.get(e.loc))) + (one ? esc(e.by || "") : byTxt(e))).filter((v, i, a) => v && a.indexOf(v) === i).join(", ")}</span></td><td class="in">${x.add ? money(x.add) : ""}</td><td class="out">${x.out ? money(x.out) : ""}</td></tr>`).join("")}
-      </tbody><tfoot><tr><td>Total</td><td>${money(R.add)}</td><td>${money(R.out)}</td></tr></tfoot></table>`
+      </tbody><tfoot><tr><td>Total</td><td>${money(R.add)}</td><td>${money(R.out)}</td></tr></tfoot></table></div>`
       : `<p class="note">Nothing was added or withdrawn in these dates.</p>`}
     ${one ? "" : `<h3>By location</h3>
     <div class="xwrap"><table class="t"><thead><tr><th>Location</th><th>Cash added</th><th>Withdrawal from bank</th>${R.firsts.length ? "<th>Commission</th>" : ""}</tr></thead><tbody>
@@ -1220,7 +1225,7 @@ function reportsPage() {
     const dyn = s => s.dep === "yes" ? `<b class="yes">Y</b>` : s.dep === "part" ? `<b class="part">Part</b>` : s.dep === "no" ? `<b class="no">N</b>` : "";
     const T = rows.reduce((a, r) => ({ due: a.due + (r.s.due || 0), got: a.got + r.s.got }), { due: 0, got: 0 });
     body = `<div class="ptitle"><span class="tag rent">Monthly sheet</span><h2>${esc(mon)}</h2><p class="note printonly">Printed ${esc(printed)}</p></div>
-    <div class="xwrap"><table class="st2">
+    <div class="xwrap tall"><table class="st2">
       <thead><tr><th class="l">Item</th><th>Amount due</th><th>Paid<br>Y/N</th><th>Amount paid</th><th>Deposited<br>Y/N</th><th class="l">Cash / bank account</th>${hasShares ? `<th class="l">Shareholders</th>` : ""}${hasExp ? `<th class="l">Additional expenses</th>` : ""}</tr></thead>
       <tbody>${rows.map(({ p, s, x }) => `<tr><td class="l">${esc(p.name)}<br><span class="ptag">${esc(itemType(p))}</span></td><td>${s.due === null ? "—" : money(s.due)}</td><td class="c">${yn(s)}</td><td>${s.got ? money(s.got) : ""}</td><td class="c">${dyn(s)}</td><td class="l">${esc(s.accts.join(", "))}</td>${hasShares ? `<td class="l sh">${shareList(p, k, s.due).map(x => `<span>${esc(x.name)} ${esc(x.pct)}% · ${money(x.amt)}</span>`).join("")}</td>` : ""}${hasExp ? `<td class="l sh">${x.map(e => `<span>${money(e.cents)} · ${esc(e.desc || "")}</span>`).join("")}</td>` : ""}</tr>`).join("")}</tbody>
       <tfoot><tr><td class="l">Total</td><td>${money(T.due)}</td><td></td><td>${money(T.got)}</td><td></td><td></td>${hasShares ? "<td></td>" : ""}${hasExp ? `<td class="l">${money(rows.reduce((a, r) => a + xsum(r), 0))}</td>` : ""}</tr></tfoot>
@@ -1252,9 +1257,9 @@ function reportsPage() {
       ${[...R.types.entries()].map(([t, c]) => `<tr><td>${esc(t)}</td><td>${money(c)}</td></tr>`).join("")}
     </tbody><tfoot><tr><td>Total</td><td>${money(R.got)}</td></tr></tfoot></table>` : ""}
     <h3>Payments, day by day</h3>
-    ${R.entries.length ? `<table class="t"><thead><tr><th>Day</th><th class="l">${one ? "Details" : "Item"}</th><th>Amount</th></tr></thead><tbody>
+    ${R.entries.length ? `<div class="xwrap"><table class="t"><thead><tr><th>Day</th><th class="l">${one ? "Details" : "Item"}</th><th>Amount</th></tr></thead><tbody>
       ${R.entries.map(e => `<tr><td>${niceDay(e.date, yr)}</td><td class="l">${one ? "" : esc(R.names.get(e.prop)) + "<br>"}${tags(e)}</td><td class="in">${money(e.cents)}</td></tr>`).join("")}
-      </tbody><tfoot><tr><td>Total</td><td></td><td>${money(R.got)}</td></tr></tfoot></table>`
+      </tbody><tfoot><tr><td>Total</td><td></td><td>${money(R.got)}</td></tr></tfoot></table></div>`
       : `<p class="note">No payments in these dates.</p>`}
     ${one ? (R.exps.length ? `<h3>Additional expenses</h3>
     <table class="t"><thead><tr><th>Day</th><th class="l">Description</th><th>Amount</th></tr></thead><tbody>
