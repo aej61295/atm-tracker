@@ -222,14 +222,15 @@ const nowOf = loc => { const it = db.items["n|" + loc]; return it && it.k === "n
 const asOfTxt = t => new Date(t).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 const isOld = n => Date.now() - n.asOf > 36 * 36e5;
 // How the 1st-of-month balance becomes the cash in the ATM now. Cash added after TransAct was read is kept apart (later).
-// fix: what TransAct's own numbers are off by; null parts when the 1st balance or the customers' total isn't known.
+// fix: what TransAct's own numbers are off by; null when the 1st balance isn't known.
 function nowSteps(loc, k) {
   const n = nowOf(loc); if (!n || n.ym !== k) return null;
   const t = new Date(n.asOf), day = t.getFullYear() + "-" + pad(t.getMonth() + 1) === k ? t.getDate() : 99, start = startOf(k, loc);
   let add = 0, later = 0;
   for (const e of atmEntries(k, loc)) if (e.type === "in") (e.day > day || (e.day === day && (e.at || 0) > n.asOf)) ? (later += e.cents) : (add += e.cents);
-  const out = n.out == null ? null : n.out;
-  return { n, start, add, later, out, fix: start === null || out === null ? null : n.cents - (start + add - out) };
+  // no total from TransAct: work it out from the other numbers (below zero means a load is missing, so show nothing)
+  const guess = n.out == null, calc = start === null ? null : start + add - n.cents, out = guess ? (calc >= 0 ? calc : null) : n.out;
+  return { n, start, add, later, out, guess, fix: start === null || out === null ? null : n.cents - (start + add - out) };
 }
 function stepsHtml(loc, k) {
   const x = nowSteps(loc, k); if (!x) return "";
@@ -239,6 +240,7 @@ function stepsHtml(loc, k) {
   return `<h3>How we got this number</h3>
     <ul class="steps">${row(`In the ATM on ${mon} 1`, money(x.start))}${row("Cash loaded", "+ " + money(x.add), "in")}${row("Customers took out", "− " + money(x.out), "out")}
     ${x.fix ? row("TransAct correction", (x.fix < 0 ? "− " : "+ ") + money(Math.abs(x.fix))) : ""}${row(`In the ATM on ${asOfTxt(x.n.asOf)}`, money(x.n.cents), "sum")}</ul>
+    ${x.guess ? `<p class="note">"Customers took out" is worked out from the other three numbers.</p>` : ""}
     ${x.fix ? `<p class="note">TransAct's load list and its cash balance are off by this much, so this line makes them agree. If it's big, check that every load was typed in right.</p>` : ""}${later}`;
 }
 
