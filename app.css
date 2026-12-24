@@ -286,3 +286,6 @@ p.out{color:var(--bad)}
 .moves{margin-top:10px}
 .linkbtn{background:none;border:0;color:inherit;font:inherit;font-weight:600;text-decoration:underline;padding:0;min-height:44px;cursor:pointer}
 @media (orientation:landscape) and (max-height:500px){.top{position:static}}
+.late{margin:4px 0 0;padding:0;list-style:none}
+.late a{margin-right:4px}
+.counts .a .st{vertical-align:middle;white-space:nowrap}
