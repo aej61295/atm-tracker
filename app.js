@@ -2,7 +2,7 @@
 // Every change is saved on this phone first, so it works with no signal. When syncing is set up and the family
 // account is signed in, changes are copied to Supabase and to the other phone. Money is kept in whole cents.
 "use strict";
-const APP_VERSION = "23";
+const APP_VERSION = "24";
 const KEY = "atm-tracker-v2", OLD_KEY = "atm-tracker-v1";
 const $ = s => document.querySelector(s);
 const main = $("#main");
@@ -1264,6 +1264,7 @@ function reportsPage() {
       <select id="rby"><option value="all">Everyone</option>${PEOPLE.map(n => `<option${rep.by === n ? " selected" : ""}>${n}</option>`).join("")}</select>`}
       <div class="acts2">
         <button class="btn" id="rprint" type="button">Print / Save PDF</button>
+        <button class="btn" id="rshare" type="button">Share / Text</button>
         <button class="btn ghost" id="rcsv" type="button">Spreadsheet</button>
       </div>
     </div>`;
@@ -1448,6 +1449,8 @@ function reportsPage() {
   if ($("#rpt")) $("#rpt").onchange = ev => { rep.ptype = ev.target.value; render(); };
   if ($("#rprop")) $("#rprop").onchange = ev => { rep.prop = ev.target.value; render(); };
   $("#rprint").onclick = () => window.print();
+  $("#rshare").onclick = () => { const r = main.querySelector(".report"), t = r.querySelector(".ptitle");
+    shareText([t.querySelector(".tag"), t.querySelector("h2")].map(e => e ? e.textContent.trim() : "").filter(Boolean).join(": "), reportText(r), m => toast(m)); };
   $("#rcsv").onclick = () => giveFile(file, makeCsv(), "text/csv");
 }
 
@@ -1507,6 +1510,58 @@ function allCsv() {
   return csv(rows);
 }
 // Share sheet on phones (save to Files, email it to yourself); plain download elsewhere.
+// ---------- share: the report on screen as plain text, for a text message, email or any app ----------
+// The same things Print shows (no buttons, boxes or photos). A table row reads "Row: Column value, Column value";
+// empty rows are left out. Only what is on this screen goes, so nobody can send more than they can already see.
+function reportText(root) {
+  const SKIP = ".noprint, .printonly, .sheetphs, a[data-photo], select, input, textarea, form, datalist, dialog, script, style, img";
+  const BLOCK = /^(BR|DIV|P|LI|TD|TH|SMALL)$/;
+  const clean = s => s.replace(/\s+/g, " ").trim();
+  const txt = el => { let s = "";
+    for (const n of el.childNodes) {
+      if (n.nodeType === 3) s += n.nodeValue;
+      else if (n.nodeType === 1 && !n.matches(SKIP)) s += BLOCK.test(n.tagName) || n.matches(".note") ? " " + txt(n) + " " : txt(n);
+    }
+    return clean(s); };
+  const out = [];
+  const table = t => {
+    const heads = [...t.querySelectorAll("thead th")].map(txt);
+    for (const tr of t.querySelectorAll("tbody tr, tfoot tr")) {
+      if (tr.matches(SKIP)) continue;
+      const v = [...tr.children].filter(c => !c.matches(SKIP)).map(txt);
+      if (!v.length || !v[0]) continue;
+      const rest = v.slice(1).map((x, i) => !x || x === "—" ? "" : heads.length > 2 && heads[i + 1] ? heads[i + 1] + " " + x : x).filter(Boolean);
+      if (v.length > 1 && !rest.length) continue;
+      out.push(rest.length ? v[0] + ": " + rest.join(", ") : v[0]);
+    }
+  };
+  const walk = el => {
+    for (const c of el.children) {
+      if (c.matches(SKIP)) continue;
+      if (/^H[1-4]$/.test(c.tagName)) { out.push({ h: txt(c).toUpperCase() }); continue; }
+      if (c.tagName === "TABLE") { table(c); continue; }
+      if (c.matches(".item")) { out.push([...c.children].map(txt).filter(Boolean).join(" · ")); continue; }
+      if (c.matches(".kpi")) { const [k, v] = c.children; if (k && v) out.push(txt(k) + ": " + txt(v)); continue; }
+      const k = c.querySelector(":scope > .k"), v = c.querySelector(":scope > .v");
+      if (k && v) { out.push(txt(k) + ": " + txt(v)); continue; }
+      if (c.children.length && ![...c.children].every(x => /^(B|I|EM|STRONG|SPAN|A|BR|SMALL)$/.test(x.tagName))) { walk(c); continue; }
+      const s = txt(c); if (s) out.push(s);
+    }
+  };
+  walk(root);
+  // a heading straight above another heading had nothing under it, so it is left out
+  const res = [];
+  out.forEach((l, i) => { if (!l.h) res.push(l); else if (!(out[i + 1] || {}).h) res.push("", l.h); });
+  return res.join("\n").trim();
+}
+// Phones (and most computers) open their share sheet: Messages, Mail, WhatsApp and the rest.
+// Where there's none, the report is copied so it can be pasted into an email or text.
+async function shareText(title, text, say) {
+  if (navigator.share) { try { await navigator.share({ title, text }); return; } catch (e) { if (e && e.name === "AbortError") return; } }
+  try { await navigator.clipboard.writeText(text); say("Report copied. Paste it into an email or text."); }
+  catch (e) { say("Couldn't share or copy here. Use Print instead."); }
+}
+
 async function giveFile(name, text, type) {
   const blob = new Blob([type === "text/csv" ? "\uFEFF" + text : text], { type });   // the BOM tells Excel it's UTF-8
   try {
