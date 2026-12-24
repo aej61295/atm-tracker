@@ -2,7 +2,7 @@
 // Every change is saved on this phone first, so it works with no signal. When syncing is set up and the family
 // account is signed in, changes are copied to Supabase and to the other phone. Money is kept in whole cents.
 "use strict";
-const APP_VERSION = "19";
+const APP_VERSION = "20";
 const KEY = "atm-tracker-v2", OLD_KEY = "atm-tracker-v1";
 const $ = s => document.querySelector(s);
 const main = $("#main");
@@ -57,7 +57,7 @@ const lsGet = k => { try { return localStorage.getItem(k); } catch (e) { return 
 const lsSet = (k, v) => { try { localStorage.setItem(k, v); return true; } catch (e) { return false; } };
 // Ids and items from outside (another tab, a backup file) must look like ours
 const okId = id => /^[\w|.:-]+$/.test(id) && !["__proto__", "constructor", "prototype"].includes(id);
-const KINDS = ["loc", "start", "atm", "prop", "pay", "comm", "exp"];
+const KINDS = ["loc", "start", "atm", "prop", "pay", "comm", "exp", "cnt", "sur"];   // cnt: cash counted in a machine; sur: a month's surcharge income
 const isYm = v => typeof v === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(v);
 const isC = v => Number.isInteger(v), isCn = v => v == null || isC(v), isTxt = v => v == null || typeof v === "string";
 const okShares = L => L == null || (Array.isArray(L) && L.every(x => x && isTxt(x.name) && Number.isFinite(x.pct)));
@@ -69,10 +69,12 @@ function okItem(it) {
   const day = it.day == null || (Number.isInteger(it.day) && it.day >= 1 && it.day <= 31), ord = it.ord == null || Number.isFinite(it.ord);
   switch (it.k) {
     case "loc": return typeof it.name === "string" && ord;
-    case "start": case "comm": return isYm(it.ym) && typeof it.loc === "string" && isCn(it.cents) && isTxt(it.chk);
+    case "start": case "comm": case "sur": return isYm(it.ym) && typeof it.loc === "string" && isCn(it.cents) && isTxt(it.chk);
     case "atm": return isYm(it.ym) && typeof it.loc === "string" && (it.type === "in" || it.type === "out") && isC(it.cents) && day && isTxt(it.by);
+    case "cnt": return isYm(it.ym) && typeof it.loc === "string" && isC(it.cents) && isCn(it.disp) && Number.isInteger(it.day) && day && isTxt(it.by);
     case "pay": case "exp": return isYm(it.ym) && typeof it.prop === "string" && isC(it.cents) && day && [it.by, it.desc, it.acct, it.ptype].every(isTxt);
     case "prop": return typeof it.name === "string" && isCn(it.rent) && isCn(it.shareBase) && isCn(it.srcAmt) && ord && [it.ptype, it.src].every(isTxt)
+      && (it.dueDay == null || (Number.isInteger(it.dueDay) && it.dueDay >= 1 && it.dueDay <= 31)) && (it.leaseEnd == null || /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(it.leaseEnd))
       && (it.from == null || isYm(it.from)) && (it.end == null || isYm(it.end)) && okShares(it.shares) && okMap(it.amts, isCn)
       && okMap(it.shareHist, h => h && typeof h === "object" && okShares(h.shares) && isCn(h.base));
   }
@@ -184,11 +186,31 @@ const todayIn = k => curYm() === k ? new Date().getDate() : 1;
 const notNow = k => k === curYm() ? "" : ` for ${monthName(k)} — not this month`;
 // "Nov 1" (with the year when it isn't this year), for save messages
 const dayName = (k, d) => MONTHS[k.slice(5) - 1].slice(0, 3) + " " + d + (k.slice(0, 4) === curYm().slice(0, 4) ? "" : ", " + k.slice(0, 4));
+const surOf = (ym, loc) => { const it = db.items["u|" + ym + "|" + loc]; return it && !it.del && it.cents !== null ? it.cents : null; };
+// Cash counts at one machine, oldest first. The machine is counted before new cash goes in, so what should be there is
+// the last count, plus the cash added since then (that same day's too), less what customers took out since then (disp, off
+// the machine's or the processor's report). off: counted less expected (- short, + over); null for the first count.
+function cashCounts(loc) {
+  const at = e => e.ym + "-" + pad(e.day), C = live("cnt").filter(e => e.loc === loc).sort((a, b) => at(a).localeCompare(at(b)) || (a.at || 0) - (b.at || 0));
+  const A = live("atm").filter(e => e.loc === loc && e.type === "in");
+  // two counts on one day: cash saved between them belongs to the second
+  const before = (e, c) => at(e) < at(c), sameDay = (e, c) => at(e) === at(c);
+  return C.map((c, i) => {
+    if (!i) return Object.assign({}, c, { first: true, added: 0, want: null, off: null });
+    const p = C[i - 1];
+    const added = A.filter(e => at(p) === at(c) ? sameDay(e, c) && (e.at || 0) > (p.at || 0) && (e.at || 0) <= (c.at || 0)
+      : before(e, c) && (at(e) > at(p) || (sameDay(e, p) && !(C[i - 2] && at(C[i - 2]) === at(p) && (e.at || 0) <= (p.at || 0))))).reduce((a, e) => a + e.cents, 0);
+    const want = p.cents + added - (c.disp || 0);
+    return Object.assign({}, c, { prev: p, added, want, off: c.cents - want });
+  });
+}
+const offLabel = c => c.first ? "First count" : c.off ? (c.off < 0 ? "Short " : "Over ") + money(Math.abs(c.off)) : "Matches";
+const offCls = c => c.first ? "part" : c.off < 0 ? "none" : c.off ? "part" : "paid";
 function sums(k, loc) {
   let add = 0, out = 0;
   for (const e of atmEntries(k, loc)) e.type === "in" ? (add += e.cents) : (out += e.cents);
   const start = startOf(k, loc);
-  return { start, add, out, comm: commOf(k, loc) };
+  return { start, add, out, comm: commOf(k, loc), sur: surOf(k, loc) };
 }
 
 // ---------- toast with undo ----------
@@ -362,22 +384,25 @@ function banner() {
 
 function atmHome() {
   const L = locs();
-  let T = { start: 0, add: 0, out: 0, comm: 0 }, missing = 0;
+  let T = { start: 0, add: 0, out: 0, comm: 0, sur: 0 }, missing = 0;
   const items = L.map(l => {
     const s = sums(ym, l.id);
     if (s.start === null) missing++;
-    T.start += s.start || 0; T.add += s.add; T.out += s.out; T.comm += s.comm || 0;
+    T.start += s.start || 0; T.add += s.add; T.out += s.out; T.comm += s.comm || 0; T.sur += s.sur || 0;
+    const c = cashCounts(l.id).filter(x => x.ym === ym).pop();
     return `<li><a class="loc" href="#atm/${esc(l.id)}">
       <span class="n"><span>${esc(l.name)}</span><span class="in">${s.add ? "+" + money(s.add) : ""}</span></span>
       <span class="s">${s.start === null ? `<span class="miss">1st balance not entered</span>` : `<span>1st: ${money(s.start)}</span>`}
-      ${s.out ? `<span class="out">Withdrawal from bank ${money(s.out)}</span>` : ""}</span></a></li>`;
+      ${s.out ? `<span class="out">Withdrawal from bank ${money(s.out)}</span>` : ""}${c && !c.first ? `<span class="st ${offCls(c)}">${offLabel(c)}</span>` : ""}</span></a></li>`;
   }).join("");
   main.innerHTML = `${banner()}<span class="tag atm">ATM machines</span>
     <div class="board" aria-label="All locations, ${monthName(ym)}">
       <div class="wide"><div class="k">Balance on the 1st, all locations</div><div class="v">${money(T.start)}</div></div>
       <div><div class="k">Cash added this month</div><div class="v y">${money(T.add)}</div></div>
       <div><div class="k">Withdrawal from bank</div><div class="v">${money(T.out)}</div></div>
-      <div class="wide"><div class="k">Store commission this month</div><div class="v">${money(T.comm)}</div></div>
+      <div><div class="k">Store commission this month</div><div class="v">${money(T.comm)}</div></div>
+      <div><div class="k">Surcharge income</div><div class="v y">${money(T.sur)}</div></div>
+      ${T.sur ? `<div class="wide"><div class="k">Left after store commission</div><div class="v">${money(T.sur - T.comm)}</div></div>` : ""}
     </div>
     <p class="note">${missing ? `${missing} of ${L.length} locations still need the 1st-of-month balance.` : `Every 1st-of-month balance is in.`} Tap a location to enter its balance or add cash.</p>
     ${dayByDay(L)}
@@ -417,13 +442,15 @@ function locPage(id) {
   const all = locs(), pos = all.findIndex(x => x.id === id), l = all[pos];
   if (!l) { location.hash = "#atm"; return; }
   // a location can be removed only while it has nothing entered in any month
-  const used = live("atm").some(e => e.loc === id) || live("start").some(e => e.loc === id && e.cents != null) || live("comm").some(e => e.loc === id && (e.cents != null || e.chk));
+  const used = live("atm").some(e => e.loc === id) || live("start").some(e => e.loc === id && e.cents != null) || live("comm").some(e => e.loc === id && (e.cents != null || e.chk))
+    || live("cnt").some(e => e.loc === id) || live("sur").some(e => e.loc === id && e.cents != null);
   if (locOpen !== id) { locOpen = id; entryType = "in"; }
   const s = sums(ym, id), mon = MONTHS[ym.slice(5) - 1];
   const list = atmEntries(ym, id).map(e =>
     `<li><span class="d">${mon.slice(0, 3)} ${e.day}</span>
       <span class="a ${esc(e.type)}">${e.type === "in" ? "+" : "−"}${money(e.cents)}${e.by ? `<span class="by p-${esc(e.by.toLowerCase())}">${esc(e.by)}</span>` : ""}</span>
       <span class="acts3"><button type="button" data-edit="${esc(e.id)}">Edit</button><button type="button" data-del="${esc(e.id)}" aria-label="Delete ${money(e.cents)} on day ${e.day}">Delete</button></span></li>`).join("");
+  const C = cashCounts(id), last = C[C.length - 1], CM = C.filter(c => c.ym === ym).reverse();
   main.innerHTML = `<a class="back" href="#atm">‹ All ATM locations</a>
     <span class="tag atm">ATM</span>${titleHtml(l.name)}
     <div class="board">
@@ -431,6 +458,8 @@ function locPage(id) {
       <div><div class="k">Cash added</div><div class="v y">${money(s.add)}</div></div>
       <div><div class="k">Withdrawal from bank</div><div class="v">${money(s.out)}</div></div>
       <div class="wide"><div class="k">Store commission${commChk(ym, id) ? " · check #" + esc(commChk(ym, id)) : ""}</div><div class="v">${s.comm === null ? "—" : money(s.comm)}</div></div>
+      ${s.sur === null ? "" : `<div><div class="k">Surcharge income</div><div class="v y">${money(s.sur)}</div></div>
+      <div><div class="k">Left after commission</div><div class="v">${money(s.sur - (s.comm || 0))}</div></div>`}
     </div>
 
     <h3>Balance on ${mon} 1st</h3>
@@ -444,6 +473,11 @@ function locPage(id) {
       <div><label for="chk">Check #</label><input id="chk" inputmode="numeric" autocomplete="off" placeholder="optional" value="${esc(commChk(ym, id))}"></div></div>
     <button class="btn ghost" type="submit">Save commission</button></form>
 
+    <h3>Surcharge income for ${mon}</h3>
+    <p class="note">What the ATM company paid for ${mon}'s customer fees. It's on their monthly statement.</p>
+    <form id="fsur"><div class="money"><input id="sur" inputmode="decimal" autocomplete="off" placeholder="0.00" aria-label="Surcharge income" value="${s.sur === null ? "" : (s.sur / 100).toFixed(2)}"></div>
+    <button class="btn ghost" type="submit">Save surcharge income</button></form>
+
     <h3>Add cash or a withdrawal from bank${esc(notNow(ym))}</h3>
     <form id="fentry">
       <div class="seg" role="group" aria-label="Type">
@@ -451,7 +485,7 @@ function locPage(id) {
         <button type="button" class="o" data-type="out" aria-pressed="${entryType === "out"}">Withdrawal from bank</button>
       </div>
       <p class="lbl">Done by</p>
-      <div class="people" role="group" aria-label="Done by">${PEOPLE.map(n => `<button type="button" data-by="${n}" class="p-${n.toLowerCase()}" aria-pressed="${doneBy === n}"><span class="av" aria-hidden="true">${n[0]}</span>${n}</button>`).join("")}</div>
+      <div class="people" role="group" aria-label="Done by">${peopleHtml()}</div>
       <div class="two">
         <div><label for="amt">Amount</label><div class="money"><input id="amt" inputmode="decimal" autocomplete="off" placeholder="0.00" required></div></div>
         <div><label for="day">Day of month</label><input id="day" type="number" inputmode="numeric" min="1" max="${daysIn(ym)}" value="${todayIn(ym)}" required></div>
@@ -461,6 +495,22 @@ function locPage(id) {
 
     <h3>Day by day</h3>
     ${list ? `<ul class="entries">${list}</ul>` : `<p class="note">Nothing added yet for ${monthName(ym)}.</p>`}
+
+    <h3>Cash check${esc(notNow(ym))}</h3>
+    <p class="note">${last ? `Last count: ${money(last.cents)} on ${dayName(last.ym, last.day)}.` : "Count the machine once to start. From the next count on, this shows if any cash is missing."} Count it before you put new cash in.</p>
+    ${CM.length ? `<ul class="entries counts">${CM.map(c => `<li><span class="d">${mon.slice(0, 3)} ${c.day}</span><span class="a">${money(c.cents)} <span class="st ${offCls(c)}">${offLabel(c)}</span>${c.first ? "" : `<span class="desc">Should be ${money(c.want)}: ${money(c.prev.cents)} on ${dayName(c.prev.ym, c.prev.day)}${c.added ? ` + ${money(c.added)} added` : ""} − ${money(c.disp || 0)} taken out by customers</span>`}${c.by ? `<span class="by p-${esc(c.by.toLowerCase())}">${esc(c.by)}</span>` : ""}</span>
+      <span class="acts3"><button type="button" data-del="${esc(c.id)}" aria-label="Delete the count of ${money(c.cents)} on day ${c.day}">Delete</button></span></li>`).join("")}</ul>` : ""}
+    <form id="fcnt">
+      <div class="two">
+        <div><label for="cnt">Cash counted</label><div class="money"><input id="cnt" inputmode="decimal" autocomplete="off" placeholder="0.00"></div></div>
+        <div><label for="cday">Day of month</label><input id="cday" type="number" inputmode="numeric" min="1" max="${daysIn(ym)}" value="${todayIn(ym)}"></div>
+      </div>
+      <label for="disp">Taken out by customers since the last count</label><div class="money"><input id="disp" inputmode="decimal" autocomplete="off" placeholder="0.00"></div>
+      <p class="note">It's on the machine's report, or the ATM company's website.${C.length ? "" : " Leave it empty for the first count."}</p>
+      <p class="lbl">Done by</p>
+      <div class="people" role="group" aria-label="Done by">${peopleHtml()}</div>
+      <button class="btn navy" type="submit">Save count</button>
+    </form>
 
     <h3>Location name</h3>
     <form id="fname"><input id="name" value="${esc(l.name)}" aria-label="Location name" autocomplete="off">
@@ -500,8 +550,31 @@ function locPage(id) {
   };
   main.querySelectorAll("[data-by]").forEach(b => b.onclick = () => {
     doneBy = b.dataset.by; lsSet("atm-by", doneBy);
-    main.querySelectorAll("[data-by]").forEach(x => x.setAttribute("aria-pressed", x === b));
+    main.querySelectorAll("[data-by]").forEach(x => x.setAttribute("aria-pressed", x.dataset.by === doneBy));
   });
+  $("#fsur").onsubmit = ev => {
+    ev.preventDefault();
+    const v = $("#sur").value.trim(), c = v === "" ? null : toCents(v);
+    if (v !== "" && c === null) { toast(AMT_HINT); focusField($("#sur")); return; }
+    put("u|" + ym + "|" + id, { k: "sur", ym, loc: id, cents: c });
+    document.activeElement.blur(); render(); done(c === null ? "Surcharge income cleared" : "Surcharge income saved: " + money(c));
+  };
+  $("#fcnt").onsubmit = ev => {
+    ev.preventDefault();
+    if (tooSoon("cnt")) return;
+    const c = toCents($("#cnt").value), dv = $("#disp").value.trim(), disp = dv === "" ? null : toCents(dv), day = parseInt($("#cday").value, 10);
+    if (c === null) { toast(AMT_HINT); focusField($("#cnt")); return; }
+    if (!(day >= 1 && day <= daysIn(ym))) { toast("Pick a day from 1 to " + daysIn(ym)); focusField($("#cday")); return; }
+    if (ym + "-" + pad(day) > iso(new Date())) { toast("That day hasn't come yet. Check the month and day."); focusField($("#cday")); return; }
+    if (dv !== "" && disp === null) { toast(AMT_HINT); focusField($("#disp")); return; }
+    // only the very first count can go without it: later ones are compared with the one before
+    if (disp === null && C.some(x => x.ym + "-" + pad(x.day) <= ym + "-" + pad(day))) { toast("Type how much customers took out. Type 0 if none."); focusField($("#disp")); return; }
+    if (!doneBy) { toast("Tap who did it: " + PEOPLE.join(", ")); return; }
+    const eid = uid();
+    put(eid, { k: "cnt", ym, loc: id, cents: c, disp, day, by: doneBy, at: Date.now() }); justSaved("cnt");
+    document.activeElement.blur(); render();
+    toast("Count saved: " + offLabel(cashCounts(id).find(x => x.id === eid)), () => remove(eid));
+  };
   main.querySelectorAll("[data-type]").forEach(b => b.onclick = () => {
     entryType = b.dataset.type;
     main.querySelectorAll("[data-type]").forEach(x => x.setAttribute("aria-pressed", x === b));
@@ -575,6 +648,21 @@ const accounts = () => uniqCI(live("pay").sort((a, b) => (a.at || 0) - (b.at || 
 const canonAcct = a => { const s = String(a || "").trim(); return accounts().find(x => x.toLowerCase() === s.toLowerCase()) || s; };
 const peopleHtml = () => PEOPLE.map(n => `<button type="button" data-by="${n}" class="p-${n.toLowerCase()}" aria-pressed="${doneBy === n}"><span class="av" aria-hidden="true">${n[0]}</span>${n}</button>`).join("");
 
+// Reminders on the Rent page, for today whatever month is on screen: rent past its due day, and leases ending within 60 days
+const LEASE_DAYS = 60;
+function lateRent() {
+  const k = curYm(), d = new Date().getDate();
+  return propsIn(k).filter(p => p.dueDay && d > Math.min(p.dueDay, daysIn(k))).map(p => ({ p, s: rentSums(k, p) })).filter(x => x.s.left > 0);
+}
+function endingLeases() {
+  const t = iso(new Date()), n = new Date(), soon = iso(new Date(n.getFullYear(), n.getMonth(), n.getDate() + LEASE_DAYS));
+  return props().filter(p => p.leaseEnd && p.leaseEnd <= soon && activeIn(p, curYm())).sort((a, b) => a.leaseEnd.localeCompare(b.leaseEnd)).map(p => ({ p, past: p.leaseEnd < t }));
+}
+function rentNotices() {
+  const L = lateRent(), E = endingLeases();
+  return (L.length ? `<div class="warn"><b>Late for ${MONTHS[new Date().getMonth()]}</b><ul class="late">${L.map(({ p, s }) => `<li><a href="#rent/${esc(p.id)}">${esc(p.name)}</a> owes ${money(s.left)}, was due ${dayName(curYm(), Math.min(p.dueDay, daysIn(curYm())))}</li>`).join("")}</ul></div>` : "")
+    + (E.length ? `<div class="warn"><b>Leases to renew</b><ul class="late">${E.map(({ p, past }) => `<li><a href="#rent/${esc(p.id)}">${esc(p.name)}</a> ${past ? "ended" : "ends"} ${esc(nice(p.leaseEnd))}</li>`).join("")}</ul></div>` : "");
+}
 function rentHome() {
   const P = propsIn(ym);
   let due = 0, got = 0, paid = 0, undep = 0, owed = 0;
@@ -585,7 +673,7 @@ function rentHome() {
       <span class="n"><span>${esc(p.name)}</span><span class="st ${s.status}">${stLabel(s)}</span></span>
       <span class="s"><span class="ptag">${esc(itemType(p))}</span><span>${s.off ? "Not tracked this month" : "Due " + (s.due === null ? "not set" : money(s.due))}</span>${s.got ? `<span class="in">Paid ${money(s.got)}</span>` : ""}${s.dep ? `<span class="dep ${s.dep}">${depLabel(s)}</span>` : ""}</span></a></li>`;
   }).join("");
-  main.innerHTML = `<div class="rentpage">${banner()}<span class="tag rent">Rent &amp; payments</span>
+  main.innerHTML = `<div class="rentpage">${banner()}${rentNotices()}<span class="tag rent">Rent &amp; payments</span>
     <div class="board rent" aria-label="${monthName(ym)}">
       <div><div class="k">Due this month</div><div class="v">${money(due)}</div></div>
       <div><div class="k">Received</div><div class="v y">${money(got)}</div></div>
@@ -673,6 +761,11 @@ function propPage(id) {
       <p class="note">A new amount counts from ${mon} on. Earlier months keep their old amount.</p>
       <label for="itype">What it's for</label><input id="itype" list="itypes" autocomplete="off" value="${esc(itemType(p))}">
       <datalist id="itypes">${PTYPES.map(t => `<option value="${t}">`).join("")}</datalist>
+      <div class="two">
+        <div><label for="dueday">Due day <span class="opt">(optional)</span></label><input id="dueday" type="number" inputmode="numeric" min="1" max="31" placeholder="e.g. 5" value="${p.dueDay || ""}"></div>
+        <div><label for="lease">Lease ends <span class="opt">(optional)</span></label><input id="lease" type="date" value="${esc(p.leaseEnd || "")}"></div>
+      </div>
+      <p class="note">The Rent page shows a reminder when it's late, and ${LEASE_DAYS} days before the lease ends.</p>
       <button class="btn ghost" type="submit">Save item details</button>
     </form>
     ${s.off && used ? "" : `<button class="danger-link" id="rm" type="button">Remove this item</button>`}</div>`;
@@ -748,8 +841,13 @@ function propPage(id) {
     const n = $("#name").value.trim(), v = $("#rent").value.trim(), c = v === "" ? null : toCents(v), t = canonType($("#itype").value) || "Rent";
     if (v !== "" && c === null) { toast(AMT_HINT); focusField($("#rent")); return; }
     if (!nameOk(props(), id, n)) { focusField($("#name")); return; }
+    const dd = $("#dueday").value.trim(), dueDay = dd === "" ? null : Number(dd), le = $("#lease");
+    if ($("#dueday").validity.badInput || (dueDay !== null && !(Number.isInteger(dueDay) && dueDay >= 1 && dueDay <= 31))) { toast("The due day is a day from 1 to 31"); focusField($("#dueday")); return; }
+    if (le.validity.badInput || (le.value && !/^20\d\d-/.test(le.value))) { toast("Check the date the lease ends"); focusField(le); return; }
     payFor = null;
     const upd = { name: n, ptype: t };
+    if (dueDay !== (p.dueDay || null)) upd.dueDay = dueDay;
+    if ((le.value || null) !== (p.leaseEnd || null)) upd.leaseEnd = le.value || null;
     if (c !== dueOf(p, ym)) {
       upd.amts = Object.assign({}, p.amts || {}, { [ym]: c });
       // an amount set in a month the item isn't tracked in starts tracking it there
@@ -1324,14 +1422,16 @@ const mdy = (k, d) => { const [y, m] = k.split("-"); return `${m}/${pad(d)}/${y}
 const chkCell = c => { c = String(c || ""); return /^\d+$/.test(c) && (c[0] === "0" || c.length > 15) ? { raw: `="${c}"` } : c; };
 
 function monthCsv(k) {
-  const rows = [["Location", "Balance on 1st", "Cash added", "Withdrawal from bank", "Store commission", "Check #"]], T = [0, 0, 0, 0];
+  const rows = [["Location", "Balance on 1st", "Cash added", "Withdrawal from bank", "Store commission", "Check #", "Surcharge income", "Left after commission"]], T = [0, 0, 0, 0], N = [0, 0];
   for (const l of locs()) {
     const s = sums(k, l.id);
-    rows.push([l.name, s.start === null ? "" : plain(s.start), plain(s.add), plain(s.out), s.comm === null ? "" : plain(s.comm), chkCell(commChk(k, l.id))]);
-    T[0] += s.start || 0; T[1] += s.add; T[2] += s.out; T[3] += s.comm || 0;
+    rows.push([l.name, s.start === null ? "" : plain(s.start), plain(s.add), plain(s.out), s.comm === null ? "" : plain(s.comm), chkCell(commChk(k, l.id)), s.sur === null ? "" : plain(s.sur), s.sur === null ? "" : plain(s.sur - (s.comm || 0))]);
+    T[0] += s.start || 0; T[1] += s.add; T[2] += s.out; T[3] += s.comm || 0; N[0] += s.sur || 0; if (s.sur !== null) N[1] += s.sur - (s.comm || 0);
   }
-  rows.push(["ALL LOCATIONS", ...T.map(plain)], [], ["Date", "Location", "Type", "Amount", "Done by"]);
+  rows.push(["ALL LOCATIONS", ...T.map(plain), "", ...N.map(plain)], [], ["Date", "Location", "Type", "Amount", "Done by"]);
   for (const l of locs()) for (const e of atmEntries(k, l.id)) rows.push([mdy(k, e.day), l.name, e.type === "in" ? "Cash added" : "Withdrawal from bank", plain(e.cents), e.by || ""]);
+  const cnt = locs().flatMap(l => cashCounts(l.id).filter(c => c.ym === k).map(c => [mdy(k, c.day), l.name, plain(c.cents), c.want === null ? "" : plain(c.want), c.off === null ? "" : plain(c.off), c.disp == null ? "" : plain(c.disp), c.by || ""]));
+  if (cnt.length) rows.push([], ["Date", "Location", "Cash counted", "Should be", "Over / short", "Taken out by customers", "Done by"], ...cnt);
   return csv(rows);
 }
 function rentCsv(k) {
@@ -1354,6 +1454,8 @@ function allCsv() {
   const all = [];
   for (const it of live("start")) if (L.has(it.loc) && it.cents !== null) all.push([it.ym, 1, 0, L.get(it.loc), "ATM balance on 1st", it.cents]);
   for (const it of live("comm")) if (L.has(it.loc) && it.cents !== null) all.push([it.ym, 1, 1, L.get(it.loc), "ATM store commission", it.cents, "", it.chk || ""]);
+  for (const it of live("sur")) if (L.has(it.loc) && it.cents !== null) all.push([it.ym, 1, 2, L.get(it.loc), "ATM surcharge income", it.cents]);
+  for (const e of live("cnt")) if (L.has(e.loc)) all.push([e.ym, e.day, e.at || 0, L.get(e.loc), "ATM cash counted", e.cents, e.by || ""]);
   for (const e of live("atm")) if (L.has(e.loc)) all.push([e.ym, e.day, e.at || 0, L.get(e.loc), e.type === "in" ? "ATM cash added" : "ATM withdrawal from bank", e.cents, e.by || ""]);
   for (const e of live("pay")) if (P.has(e.prop)) all.push([e.ym, e.day, e.at || 0, P.get(e.prop), "Payment: " + ptypeOf(e), e.cents, e.by || ""]);
   for (const e of live("exp")) if (P.has(e.prop)) all.push([e.ym, e.day, e.at || 0, P.get(e.prop), "Additional expense: " + (e.desc || ""), e.cents, e.by || ""]);
