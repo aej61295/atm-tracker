@@ -2,7 +2,7 @@
 // Every change is saved on this phone first, so it works with no signal. When syncing is set up and the family
 // account is signed in, changes are copied to Supabase and to the other phone. Money is kept in whole cents.
 "use strict";
-const APP_VERSION = "24";
+const APP_VERSION = "25";
 const KEY = "atm-tracker-v2", OLD_KEY = "atm-tracker-v1";
 const $ = s => document.querySelector(s);
 const main = $("#main");
@@ -26,6 +26,7 @@ const MONTHS = ["January", "February", "March", "April", "May", "June", "July", 
 // atm   {ym, loc, type:in|out, cents, day}  cash added / withdrawal
 // prop  {name, rent, ord}                   rental property
 // pay   {ym, prop, cents, day}              rent payment
+// now   {ym, loc, cents, asOf, out}         cash in the machine when TransAct was last read (id "n|loc"); out: what customers took out from the 1st until then
 let db;
 function defaults(items) {
   // Same ids on every phone and "changed at 0", so any real edit from either phone wins.
@@ -57,7 +58,7 @@ const lsGet = k => { try { return localStorage.getItem(k); } catch (e) { return 
 const lsSet = (k, v) => { try { localStorage.setItem(k, v); return true; } catch (e) { return false; } };
 // Ids and items from outside (another tab, a backup file) must look like ours
 const okId = id => /^[\w|.:-]+$/.test(id) && !["__proto__", "constructor", "prototype"].includes(id);
-const KINDS = ["loc", "start", "atm", "prop", "pay", "comm", "exp", "cnt", "sur"];   // cnt: cash counted in a machine; sur: a month's surcharge income
+const KINDS = ["loc", "start", "atm", "prop", "pay", "comm", "exp", "cnt", "sur", "now"];   // cnt: cash counted in a machine; sur: a month's surcharge income
 const isYm = v => typeof v === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(v);
 const isC = v => Number.isInteger(v), isCn = v => v == null || isC(v), isTxt = v => v == null || typeof v === "string";
 const okShares = L => L == null || (Array.isArray(L) && L.every(x => x && isTxt(x.name) && Number.isFinite(x.pct)));
@@ -72,6 +73,7 @@ function okItem(it) {
     case "start": case "comm": case "sur": return isYm(it.ym) && typeof it.loc === "string" && isCn(it.cents) && isTxt(it.chk);
     case "atm": return isYm(it.ym) && typeof it.loc === "string" && (it.type === "in" || it.type === "out") && isC(it.cents) && day && isTxt(it.by);
     case "cnt": return isYm(it.ym) && typeof it.loc === "string" && isC(it.cents) && isCn(it.disp) && Number.isInteger(it.day) && day && isTxt(it.by);
+    case "now": return isYm(it.ym) && typeof it.loc === "string" && isC(it.cents) && Number.isFinite(it.asOf) && isCn(it.out);
     case "pay": case "exp": return isYm(it.ym) && typeof it.prop === "string" && isC(it.cents) && day && [it.by, it.desc, it.acct, it.ptype].every(isTxt);
     case "prop": return typeof it.name === "string" && isCn(it.rent) && isCn(it.shareBase) && isCn(it.srcAmt) && ord && [it.ptype, it.src].every(isTxt)
       && (it.dueDay == null || (Number.isInteger(it.dueDay) && it.dueDay >= 1 && it.dueDay <= 31)) && (it.leaseEnd == null || /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(it.leaseEnd))
@@ -212,6 +214,32 @@ function sums(k, loc) {
   for (const e of atmEntries(k, loc)) e.type === "in" ? (add += e.cents) : (out += e.cents);
   const start = startOf(k, loc);
   return { start, add, out, comm: commOf(k, loc), sur: surOf(k, loc) };
+}
+
+// ---------- cash in the ATM now (from TransAct) ----------
+const LOW = 200000;   // $2,000: time to refill
+const nowOf = loc => { const it = db.items["n|" + loc]; return it && it.k === "now" && !it.del ? it : null; };
+const asOfTxt = t => new Date(t).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const isOld = n => Date.now() - n.asOf > 36 * 36e5;
+// How the 1st-of-month balance becomes the cash in the ATM now. Cash added after TransAct was read is kept apart (later).
+// fix: what TransAct's own numbers are off by; null parts when the 1st balance or the customers' total isn't known.
+function nowSteps(loc, k) {
+  const n = nowOf(loc); if (!n || n.ym !== k) return null;
+  const t = new Date(n.asOf), day = t.getFullYear() + "-" + pad(t.getMonth() + 1) === k ? t.getDate() : 99, start = startOf(k, loc);
+  let add = 0, later = 0;
+  for (const e of atmEntries(k, loc)) if (e.type === "in") (e.day > day || (e.day === day && (e.at || 0) > n.asOf)) ? (later += e.cents) : (add += e.cents);
+  const out = n.out == null ? null : n.out;
+  return { n, start, add, later, out, fix: start === null || out === null ? null : n.cents - (start + add - out) };
+}
+function stepsHtml(loc, k) {
+  const x = nowSteps(loc, k); if (!x) return "";
+  const mon = MONTHS[k.slice(5) - 1].slice(0, 3), row = (a, b, c = "") => `<li class="${c}"><span>${a}</span><span>${b}</span></li>`;
+  const later = x.later ? `<p class="note">${money(x.later)} was added after this update. It isn't in the number above yet.</p>` : "";
+  if (x.fix === null) return later;
+  return `<h3>How we got this number</h3>
+    <ul class="steps">${row(`In the ATM on ${mon} 1`, money(x.start))}${row("Cash loaded", "+ " + money(x.add), "in")}${row("Customers took out", "− " + money(x.out), "out")}
+    ${x.fix ? row("TransAct correction", (x.fix < 0 ? "− " : "+ ") + money(Math.abs(x.fix))) : ""}${row(`In the ATM on ${asOfTxt(x.n.asOf)}`, money(x.n.cents), "sum")}</ul>
+    ${x.fix ? `<p class="note">TransAct's load list and its cash balance are off by this much, so this line makes them agree. If it's big, check that every load was typed in right.</p>` : ""}${later}`;
 }
 
 // ---------- toast with undo ----------
@@ -403,11 +431,16 @@ function banner() {
 function atmHome() {
   const L = locs();
   let T = { start: 0, add: 0, out: 0, comm: 0, sur: 0 }, missing = 0;
+  const cur = ym === curYm(), N = cur ? L.map(l => nowOf(l.id)).filter(Boolean) : [], oldest = N.length ? Math.min(...N.map(n => n.asOf)) : 0;
   const items = L.map(l => {
     const s = sums(ym, l.id);
     if (s.start === null) missing++;
     T.start += s.start || 0; T.add += s.add; T.out += s.out; T.comm += s.comm || 0; T.sur += s.sur || 0;
-    const c = cashCounts(l.id).filter(x => x.ym === ym).pop();
+    const c = cashCounts(l.id).filter(x => x.ym === ym).pop(), n = cur ? nowOf(l.id) : null;
+    if (n) return `<li><a class="loc" href="#atm/${esc(l.id)}">
+      <span class="n"><span>${esc(l.name)}</span><span class="bal">${money(n.cents)}</span></span>
+      <span class="s"><span>in the ATM now</span>${n.cents < LOW ? `<span class="st none">Low cash</span>` : ""}${isOld(n) ? `<span class="miss">from ${asOfTxt(n.asOf)}</span>` : ""}
+      ${s.add ? `<span class="in">Loaded this month ${money(s.add)}</span>` : ""}${s.out ? `<span class="out">Withdrawal from bank ${money(s.out)}</span>` : ""}${c && !c.first ? `<span class="st ${offCls(c)}">${offLabel(c)}</span>` : ""}</span></a></li>`;
     return `<li><a class="loc" href="#atm/${esc(l.id)}">
       <span class="n"><span>${esc(l.name)}</span><span class="in">${s.add ? "+" + money(s.add) : ""}</span></span>
       <span class="s">${s.start === null ? `<span class="miss">1st balance not entered</span>` : `<span>1st: ${money(s.start)}</span>`}
@@ -415,6 +448,7 @@ function atmHome() {
   }).join("");
   main.innerHTML = `${banner()}<span class="tag atm">ATM machines</span>
     <div class="board" aria-label="All locations, ${monthName(ym)}">
+      ${N.length ? `<div class="wide"><div class="k">Cash in ${N.length === L.length ? `all ${L.length}` : `${N.length} of ${L.length}`} ATMs now</div><div class="v big">${money(N.reduce((a, n) => a + n.cents, 0))}</div><div class="k">TransAct, ${asOfTxt(oldest)}</div></div>` : ""}
       <div class="wide"><div class="k">Balance on the 1st, all locations</div><div class="v">${money(T.start)}</div></div>
       <div><div class="k">Cash added this month</div><div class="v y">${money(T.add)}</div></div>
       <div><div class="k">Withdrawal from bank</div><div class="v">${money(T.out)}</div></div>
@@ -423,9 +457,11 @@ function atmHome() {
       ${T.sur ? `<div class="wide"><div class="k">Left after store commission</div><div class="v">${money(T.sur - T.comm)}</div></div>` : ""}
     </div>
     <p class="note">${missing ? `${missing} of ${L.length} locations still need the 1st-of-month balance.` : `Every 1st-of-month balance is in.`} Tap a location to enter its balance or add cash.</p>
-    ${dayByDay(L)}
+    ${N.length ? "" : dayByDay(L)}
     <h3>Locations</h3>
     <ul class="locs">${items}</ul>
+    ${N.length ? dayByDay(L) + `<h3>Why TransAct can look different</h3>
+    <p class="note">TransAct changes with every withdrawal. This page shows the cash at the time written at the top. TransAct's total can also be higher, because it still counts ATMs that are closed.</p>` : ""}
     <button class="btn ghost" id="addloc" type="button">+ Add another location</button>`;
   $("#addloc").onclick = () => {
     const id = "L" + uid();
@@ -463,7 +499,7 @@ function locPage(id) {
   const used = live("atm").some(e => e.loc === id) || live("start").some(e => e.loc === id && e.cents != null) || live("comm").some(e => e.loc === id && (e.cents != null || e.chk))
     || live("cnt").some(e => e.loc === id) || live("sur").some(e => e.loc === id && e.cents != null);
   if (locOpen !== id) { locOpen = id; entryType = "in"; }
-  const s = sums(ym, id), mon = MONTHS[ym.slice(5) - 1];
+  const s = sums(ym, id), mon = MONTHS[ym.slice(5) - 1], now = ym === curYm() ? nowOf(id) : null;
   const list = atmEntries(ym, id).map(e =>
     `<li><span class="d">${mon.slice(0, 3)} ${e.day}</span>
       <span class="a ${esc(e.type)}">${e.type === "in" ? "+" : "−"}${money(e.cents)}${e.by ? `<span class="by p-${esc(e.by.toLowerCase())}">${esc(e.by)}</span>` : ""}</span>
@@ -472,6 +508,7 @@ function locPage(id) {
   main.innerHTML = `<a class="back" href="#atm">‹ All ATM locations</a>
     <span class="tag atm">ATM</span>${titleHtml(l.name)}
     <div class="board">
+      ${now ? `<div class="wide"><div class="k">Cash in ATM now${now.cents < LOW ? ` <span class="st none">Low cash</span>` : ""}</div><div class="v big">${money(now.cents)}</div><div class="k">TransAct, ${asOfTxt(now.asOf)}${isOld(now) ? ". This may be out of date." : ""}</div></div>` : ""}
       <div class="wide"><div class="k">Balance on the 1st</div><div class="v">${s.start === null ? "—" : money(s.start)}</div></div>
       <div><div class="k">Cash added</div><div class="v y">${money(s.add)}</div></div>
       <div><div class="k">Withdrawal from bank</div><div class="v">${money(s.out)}</div></div>
@@ -479,6 +516,7 @@ function locPage(id) {
       ${s.sur === null ? "" : `<div><div class="k">Surcharge income</div><div class="v y">${money(s.sur)}</div></div>
       <div><div class="k">Left after commission</div><div class="v">${money(s.sur - (s.comm || 0))}</div></div>`}
     </div>
+    ${now ? stepsHtml(id, ym) : ""}
 
     <h3>Balance on ${mon} 1st</h3>
     <form id="fstart"><div class="money"><input id="start" inputmode="decimal" autocomplete="off" placeholder="0.00" aria-label="Balance on the 1st" value="${s.start === null ? "" : (s.start / 100).toFixed(2)}"></div>
