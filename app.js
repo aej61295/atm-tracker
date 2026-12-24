@@ -2,7 +2,7 @@
 // Every change is saved on this phone first, so it works with no signal. When syncing is set up and the family
 // account is signed in, changes are copied to Supabase and to the other phone. Money is kept in whole cents.
 "use strict";
-const APP_VERSION = "19";
+const APP_VERSION = "21";
 const KEY = "atm-tracker-v2", OLD_KEY = "atm-tracker-v1";
 const $ = s => document.querySelector(s);
 const main = $("#main");
@@ -119,7 +119,8 @@ function mergeIn(d) {
     if (!mine || (it.u || 0) > (mine.u || 0)) { db.items[id] = it; if ((d.dirty || {})[id]) db.dirty[id] = 1; else delete db.dirty[id]; changed = true; }
   }
   if (d.lastBackup && (!db.lastBackup || d.lastBackup > db.lastBackup)) db.lastBackup = d.lastBackup;
-  if (d.lastPull && (!db.lastPull || d.lastPull > db.lastPull)) db.lastPull = d.lastPull;
+  // how far this phone has read the shared numbers only counts for the same family account
+  if (d.acct === db.acct && d.lastPull && (!db.lastPull || d.lastPull > db.lastPull)) db.lastPull = d.lastPull;
   return changed;
 }
 // Save on this phone, after merging in anything another copy saved meanwhile. Returns false if it couldn't save.
@@ -149,7 +150,7 @@ save();
 window.addEventListener("storage", e => {
   if (e.key !== KEY || !e.newValue) return;
   let d = null; try { d = JSON.parse(e.newValue); } catch (x) {}
-  if (d && d.items && mergeIn(d) && !busy()) renderKeep();
+  if (d && d.items && mergeIn(d)) redraw();
 });
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 
@@ -232,7 +233,14 @@ const Sync = (() => {
     const el = $("#sync");
     const txt = { off: "", starting: "", signedout: "Not syncing", saving: "Syncing…", ok: "✓ Synced", offline: "Offline · saved on phone", error: "Sync problem · saved on phone" }[s];
     el.textContent = txt; el.className = "sync" + (s === "ok" || s === "saving" ? "" : " warn");
-    if (location.hash.startsWith("#backup") && !typing()) render();
+    if (location.hash.startsWith("#backup")) redraw();
+  }
+  // signed in with another family account than last time: read everything it has, and send it everything on this phone.
+  // Without this only changes made from now on would go across, and the two phones would never show the same numbers.
+  function sameAccount() {
+    if (db.acct === user.id) return;
+    if (db.acct) { db.lastPull = null; for (const [id, it] of Object.entries(db.items)) if (it.u) db.dirty[id] = 1; }
+    db.acct = user.id; save();
   }
   S.soon = () => { if (!on || !user) return; clearTimeout(timer); timer = setTimeout(S.now, 1200); };
   S.now = async () => {
@@ -240,7 +248,9 @@ const Sync = (() => {
     if (busy) { again = true; return; }
     if (!navigator.onLine) { show("offline"); return; }
     busy = true; show("saving");
+    const who = user.id, left = () => !user || user.id !== who;   // signed out (or into another account) while this was running
     try {
+      sameAccount();
       // 1. send this phone's changes
       const ids = Object.keys(db.dirty);
       for (let i = 0; i < ids.length; i += 400) {
@@ -249,6 +259,7 @@ const Sync = (() => {
         const rows = part.map(id => ({ id, data: db.items[id], updated_at: db.items[id].u, deleted: !!db.items[id].del }));
         const { error } = await sb.from("tracker_items").upsert(rows, { onConflict: "owner,id", returning: "minimal" });
         if (error) throw error;
+        if (left()) return;
         for (const [id, u] of sent) if (db.items[id] && db.items[id].u === u) delete db.dirty[id];
         save();
       }
@@ -258,6 +269,7 @@ const Sync = (() => {
       for (;;) {
         const { data, error } = await sb.from("tracker_items").select("id,data,updated_at,server_at").gt("server_at", since).order("server_at").limit(1000);
         if (error) throw error;
+        if (left()) return;
         for (const r of data) {
           const mine = db.items[r.id];
           if (!mine || r.updated_at > (mine.u || 0)) { db.items[r.id] = Object.assign({}, r.data, { u: r.updated_at }); delete db.dirty[r.id]; changed = true; }
@@ -269,7 +281,7 @@ const Sync = (() => {
       save();
       lastOk = new Date();
       show(Object.keys(db.dirty).length ? "saving" : "ok");
-      if (changed && !typing()) render();
+      if (changed || stale) redraw();
     } catch (e) {
       console.warn("sync", e);
       show(navigator.onLine ? "error" : "offline");
@@ -287,9 +299,9 @@ const Sync = (() => {
   S.signOut = async () => { await sb.auth.signOut(); };
   if (on) {
     sb.auth.onAuthStateChange((ev, session) => {
-      const was = user; user = session ? session.user : null;
-      if (user && !was) { setTimeout(S.now, 0); } else if (!user) show("signedout");
-      if (!typing()) render();
+      const was = user ? user.id : null, first = state === "starting"; user = session ? session.user : null;
+      if (user && user.id !== was) { setTimeout(S.now, 0); } else if (!user) show("signedout");
+      if (first || (user ? user.id : null) !== was) redraw();   // this also fires every time the app is reopened, with nothing new
     });
     window.addEventListener("online", () => S.now());
     window.addEventListener("offline", () => user && show("offline"));
@@ -300,6 +312,12 @@ const Sync = (() => {
 })();
 // Don't redraw the screen under someone who is typing
 const typing = () => { const a = document.activeElement; return a && a.tagName === "INPUT" && main.contains(a); };
+// A form with something typed or picked in it that isn't saved yet. The next redraw she asks for (Save, another page) clears it
+let touched = false, stale = false;
+["input", "change"].forEach(t => main.addEventListener(t, ev => { if (ev.target.isConnected && ev.target.type !== "file") touched = true; }));
+main.addEventListener("click", ev => { const b = ev.target.closest("button"); if (b && b.isConnected && (b.hasAttribute("aria-pressed") || b.closest("#shares") || b.id === "shadd")) touched = true; });
+// A redraw nobody on this phone asked for (news from the other phone) waits while she is in the middle of something
+const redraw = () => { if (busy() || touched) stale = true; else render(); };
 // One guard for every save form: a second tap within 1.5 s of a save on the same form is ignored (no double entries)
 const lastSave = {};
 const tooSoon = form => Date.now() - (lastSave[form] || 0) < 1500;
@@ -321,7 +339,7 @@ const busy = () => typing() || !!main.querySelector(".qe, .qe2");
 function renderKeep() {
   const keep = [...main.querySelectorAll("input[id]")].filter(i => i.type !== "file" && i.value !== i.defaultValue).map(i => [i.id, i.value]);
   render();
-  for (const [id, v] of keep) { const el = document.getElementById(id); if (el && main.contains(el)) el.value = v; }
+  for (const [id, v] of keep) { const el = document.getElementById(id); if (el && main.contains(el)) { el.value = v; touched = true; } }
 }
 // When the app comes back (or every minute while open), notice a new day: on the old current month, move to the new one
 let seenDay = { ym: curYm(), day: new Date().getDate() };
@@ -879,13 +897,21 @@ function sharesHtml(p, s) {
     <button type="button" class="btn ghost" id="shsave"${L.length ? "" : " hidden"}>Save shareholders</button>`;
 }
 function bindShares(id, p) {
-  const read = () => [...main.querySelectorAll(".shrow")].map(r => ({ name: r.querySelector("[data-sn]").value.trim(), pct: parseFloat(r.querySelector("[data-sp]").value) || 0 }));
+  const read = () => [...main.querySelectorAll(".shrow")].map(r => ({ name: r.querySelector("[data-sn]").value.trim(), raw: r.querySelector("[data-sp]").value.trim().replace(/\s*%$/, ""), row: r }));
   // saved for the month on screen and the months after it; blank split amount = follow the amount due
-  const save = list => {
+  const save = rows => {
+    const list = [];
+    for (const x of rows) {
+      if (!x.name && !x.raw) continue;   // a row left empty
+      if (!x.name) { toast("Type a name for every shareholder, or tap × to remove the row"); focusField(x.row.querySelector("[data-sn]")); return; }
+      const pct = x.raw === "" ? 0 : /^(\d+\.?\d*|\.\d+)$/.test(x.raw) ? parseFloat(x.raw) : NaN;
+      if (!(pct >= 0 && pct <= 100)) { toast(`${x.name}'s percent needs to be a number from 0 to 100, like 33.33`); focusField(x.row.querySelector("[data-sp]")); return; }
+      list.push({ name: x.name, pct });
+    }
     const raw = $("#shbase").value.trim(), v = raw === "" ? null : toCents(raw), due = dueOf(p, ym);
     if (raw !== "" && !v) { toast("Type an amount like 1500.00, or leave it blank to split the amount due"); focusField($("#shbase")); return; }
     const { id: _, ...base } = p, before = Object.assign({}, db.items[id]);
-    put(id, Object.assign(base, { shareHist: Object.assign({}, p.shareHist || {}, { [ym]: { shares: list.filter(x => x.name), base: v } }) }));
+    put(id, Object.assign(base, { shareHist: Object.assign({}, p.shareHist || {}, { [ym]: { shares: list, base: v } }) }));
     render();
     toast(v && due && v > due ? `Shareholders saved. The split amount ${money(v)} is more than the ${money(due)} due.` : "Shareholders saved", () => put(id, before));
   };
@@ -1124,8 +1150,8 @@ function reportsPage() {
       </div>
       <div class="range">
         <button type="button" id="rprev" aria-label="Earlier">‹</button>
-        <div><label for="rf1">From</label><input type="date" id="rf1" value="${rep.from}"></div>
-        <div><label for="rf2">To</label><input type="date" id="rf2" value="${rep.to}"></div>
+        <div><label for="rf1">From</label><input type="date" id="rf1" min="2000-01-01" max="2099-12-31" value="${rep.from}"></div>
+        <div><label for="rf2">To</label><input type="date" id="rf2" min="2000-01-01" max="2099-12-31" value="${rep.to}"></div>
         <button type="button" id="rnext" aria-label="Later">›</button>
       </div>`}
       ${isRent ? `<label for="rprop">Item</label>
@@ -1292,13 +1318,30 @@ function reportsPage() {
     setPreset(b.dataset.p); render();
   });
   // From moved past To pulls To along (and the other way round); the dates are never swapped
-  const dates = which => {
-    const v = $(which === "from" ? "#rf1" : "#rf2").value;
-    if (!v) return;
+  const useDate = which => {
+    const el = $(which === "from" ? "#rf1" : "#rf2"), v = el ? el.value : "";
+    if (!v || v === el.defaultValue) return false;
+    if (v < "2000-01-01" || v > "2099-12-31") { el.value = el.defaultValue; toast("Check the year in that date"); return false; }
     if (which === "from") { rep.from = v; if (rep.to < v) rep.to = v; } else { rep.to = v; if (rep.from > v) rep.from = v; }
-    rep.preset = rep.from === rep.to ? "day" : "custom"; render();
+    rep.preset = rep.from === rep.to ? "day" : "custom"; return true;
   };
-  if ($("#rf1")) { $("#rf1").onchange = () => dates("from"); $("#rf2").onchange = () => dates("to"); }
+  // Picked from the calendar: the report follows at once. Typed on a keyboard, every digit counts as a change (typing 2026
+  // passes through the years 2, 20 and 202), so the report waits for Enter, leaving the box, or a tap on something else.
+  let typed = null;
+  const useTyped = () => { const w = typed; typed = null; return !!w && useDate(w); };
+  [["from", $("#rf1")], ["to", $("#rf2")]].forEach(([which, el]) => {
+    if (!el) return;
+    let keys = false;
+    const again = () => { const id = (document.activeElement || {}).id; render(); if (id && $("#" + id)) $("#" + id).focus({ preventScroll: true }); };
+    el.onpointerdown = () => { keys = false; };
+    el.onkeydown = ev => { if (ev.key === "Enter") { keys = false; if (useTyped()) again(); } else if (ev.key !== "Tab") keys = true; };
+    el.onchange = () => { if (keys) typed = which; else if (useDate(which)) render(); };
+    el.onblur = () => setTimeout(() => { if (el.isConnected && typed === which && useTyped()) again(); }, 250);   // after the tap that left the box
+  });
+  const box = main.querySelector(".report");
+  box.addEventListener("click", ev => { const b = ev.target.closest("button"); if (!b || !useTyped() || !b.id) return;
+    ev.stopPropagation(); ev.preventDefault(); render(); if ($("#" + b.id)) $("#" + b.id).click(); }, true);
+  box.addEventListener("change", ev => { if (ev.target.type !== "date") useTyped(); }, true);
   const step = d => { if (tableMode || rentTable) rep.tm = addMonths(rep.tm, d); else shiftRange(d); render(); };
   $("#rprev").onclick = () => step(-1);
   $("#rnext").onclick = () => step(1);
@@ -1490,6 +1533,7 @@ function checkBackup(d) {
 
 // ---------- router ----------
 function render() {
+  touched = stale = false;
   $("#mlabel").textContent = monthName(ym);
   padTop();
   if (blocked) { main.innerHTML = `<p class="warn">This phone is blocking website storage, so the tracker can't keep any numbers. To fix it: Settings → Safari → turn off Block All Cookies. Then open the tracker again.</p>`; return; }
@@ -1552,7 +1596,7 @@ if ("serviceWorker" in navigator) {
   }).catch(() => {});
   // A new version took over. Reload at once only if nothing is typed or open for editing; otherwise offer a bar, and
   // reload when the app is put away with nothing typed.
-  const unsaved = () => typing() || !!main.querySelector(".qe, .qe2") || [...main.querySelectorAll("input:not([type=file])")].some(i => i.value !== i.defaultValue);
+  const unsaved = () => typing() || touched || !!main.querySelector(".qe, .qe2") || [...main.querySelectorAll("input:not([type=file])")].some(i => i.value !== i.defaultValue);
   let reloaded = false;
   navigator.serviceWorker.addEventListener("controllerchange", () => {
     if (!hadController || reloaded) return;
