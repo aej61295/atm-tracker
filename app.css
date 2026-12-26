@@ -58,10 +58,6 @@ input:focus{border-color:var(--sign2)}
 .money::before{content:"$";position:absolute;left:14px;top:50%;transform:translateY(-50%);font:600 22px Barlow,sans-serif;color:var(--mute)}
 .money input{padding-left:32px}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}
-.seg{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:6px}
-.seg button{min-height:54px;border:2px solid var(--line);border-radius:12px;background:var(--bg);color:var(--ink);font:700 20px "Barlow Condensed",sans-serif;cursor:pointer}
-.seg button[aria-pressed=true].i{background:var(--good);border-color:var(--good);color:light-dark(#fff,#0c151e)}
-.seg button[aria-pressed=true].o{background:var(--bad);border-color:var(--bad);color:light-dark(#fff,#0c151e)}
 .btn{min-height:54px;width:100%;border:0;border-radius:12px;background:var(--red);color:#fff;font:700 21px "Barlow Condensed",sans-serif;cursor:pointer;padding:0 18px;margin-top:14px;display:flex;align-items:center;justify-content:center;text-decoration:none}
 .btn.navy{background:var(--sign)}
 .btn.ghost{background:transparent;color:var(--ink);border:1.5px solid var(--line)}
