@@ -275,7 +275,7 @@ function stepsHtml(loc, k) {
   const miss = x.miss.map(m => `<p class="warn"><b>A load is missing from the list.</b> ${missTxt(m)} It will show here when TransAct's load report comes in. The load was at least this much, because customers may have taken some out in between.</p>`).join("");
   if (!x.steps) return miss + later;
   return `${miss}<h3>How we got this number</h3>
-    <ul class="steps">${row(`In the ATM on ${mon} 1`, money(x.start))}${row("Cash loaded", "+ " + money(x.add), "in")}${x.missing ? row("Loaded, not on TransAct's list yet (at least)", "+ " + money(x.missing), "in") : ""}${row("Customers took out", "− " + money(x.out), "out")}
+    <ul class="steps">${row(`In the ATM on ${mon} 1`, money(x.start))}${row("Cash loaded", "+ " + money(x.add), "in")}${x.missing ? row("Loaded, not on TransAct's list yet — at least", "+ " + money(x.missing), "in") : ""}${row("Customers took out", "− " + money(x.out), "out")}
     ${x.fix ? row("TransAct correction", (x.fix < 0 ? "− " : "+ ") + money(Math.abs(x.fix))) : ""}${row(`In the ATM on ${asOfTxt(x.n.t)}`, money(x.n.c), "sum")}</ul>
     ${x.fix ? `<p class="note">TransAct's load list and its cash balance are off by this much, so this line makes them agree. If it's big, check that every load was typed in right.</p>` : ""}${later}`;
 }

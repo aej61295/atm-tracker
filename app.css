@@ -33,10 +33,11 @@ h3{font-size:22px;margin:24px 0 8px}
 .board .v{font:700 clamp(20px,6.4vw,40px)/1.05 "Barlow Condensed",sans-serif;color:#fff;font-variant-numeric:tabular-nums;white-space:nowrap}
 .board .v.y{color:var(--yel)}
 .board .v.big{font-size:clamp(38px,12vw,60px);margin:2px 0 4px}
+.board+.warn{margin-top:14px}
 .steps{list-style:none;margin:0;padding:0}
 .steps li{display:flex;justify-content:space-between;gap:12px;padding:9px 0;border-bottom:1px solid var(--line);font-size:17px}
 .steps li span:first-child{color:var(--ink)}
-.steps li span:last-child{font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
+.steps li span:last-child{flex-shrink:0;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
 .steps li.sum{border-bottom:0;border-top:2px solid var(--ink);font-weight:700}
 
 .locs{list-style:none;margin:14px 0 0;padding:0;display:grid;gap:10px}
