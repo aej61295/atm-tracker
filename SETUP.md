@@ -12,6 +12,14 @@ Everything here is free. If any screen asks for a payment card, stop and skip it
 4. Go to **Project Settings → API** and copy the **Project URL** and the **anon / publishable key**. Send both to Claude (they are safe to share).
    **Never** share the `service_role` or secret key.
 
+## 1b. TransAct balances and "money added" alerts
+
+1. **SQL Editor → New query**: paste in all of `supabase/transact.sql` and click **Run**. Safe to run again.
+   It keeps every TransAct cash reading, sets each ATM's balance on the 1st from the first reading that day, and tells the other phones about new loads.
+2. **Edge Functions → Deploy a new function → Via editor**: name it `notify`, paste in `supabase/functions/notify/index.ts`, and deploy.
+   Then open the function's settings and turn **Verify JWT** off. It has its own password, which the database makes.
+3. On each phone, open the app from its home screen icon, go to **Backup**, and tap **Turn on alerts on this phone**.
+
 ## 2. On the phones
 
 1. On Mom's phone, open the app, go to **Backup**, and tap **First time? Create the family account**. Use one family email and a password.
