@@ -1,5 +1,5 @@
 // Offline support: the app's files are cached so it opens with no signal. Data lives in localStorage, not here.
-const V = "atm-v25";
+const V = "atm-v26";
 const FILES = ["./", "index.html", "app.css", "app.js", "config.js", "vendor/supabase.js", "manifest.webmanifest",
   "fonts/barlow-latin-400-normal.woff2", "fonts/barlow-latin-600-normal.woff2", "fonts/barlow-condensed-latin-700-normal.woff2",
   "icons/icon-192.png", "icons/apple-touch-icon.png"];
@@ -22,4 +22,14 @@ self.addEventListener("fetch", e => {
     net.then(r => { clearTimeout(slow); if (!late) slowTill = 0; done(r); },
       () => { clearTimeout(slow); done(saved(e.request).then(r => r || caches.match("index.html"))); });
   }));
+});
+// "Money added" alerts, sent by supabase/functions/notify
+self.addEventListener("push", e => {
+  let d = {}; try { d = e.data.json(); } catch (x) {}
+  e.waitUntil(self.registration.showNotification(d.title || "Money added to an ATM", { body: d.body || "Open the tracker to see it.", tag: d.tag, icon: "icons/icon-192.png", data: { hash: d.hash || "#atm" } }));
+});
+self.addEventListener("notificationclick", e => {
+  e.notification.close();
+  const url = new URL("index.html" + e.notification.data.hash, self.registration.scope).href;
+  e.waitUntil(self.clients.matchAll({ type: "window" }).then(L => L.length ? L[0].navigate(url).then(c => c && c.focus()).catch(() => L[0].focus()) : self.clients.openWindow(url)));
 });

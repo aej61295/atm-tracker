@@ -2,7 +2,7 @@
 
 A simple phone app with two separate sections:
 
-- **ATMs**: for each of 21 locations, the balance on the 1st of each month, cash added, and withdrawals, with per-location and all-location totals. Cash check: count a machine and see if any cash is missing. Surcharge income less the store's commission shows what each machine makes.
+- **ATMs**: for each of 21 locations, the balance on the 1st of each month, cash added, and withdrawals, with per-location and all-location totals. Cash check: count a machine and see if any cash is missing. TransAct's readings fill in the balance on the 1st, and a load missing from TransAct's list is pointed out. Other phones can get an alert when money is added.
 - **Rent**: for each property, the monthly rent and the payments received, with paid / owes / not paid status and totals. Set a due day and a lease end date to get reminders on the Rent page.
 
 - Every entry is saved on the phone first, so it works with no signal. With sync turned on (free Supabase, see SETUP.md), both phones sign in once to one family account and share the same numbers. This public code holds none of the data.

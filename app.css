@@ -33,10 +33,11 @@ h3{font-size:22px;margin:24px 0 8px}
 .board .v{font:700 clamp(20px,6.4vw,40px)/1.05 "Barlow Condensed",sans-serif;color:#fff;font-variant-numeric:tabular-nums;white-space:nowrap}
 .board .v.y{color:var(--yel)}
 .board .v.big{font-size:clamp(38px,12vw,60px);margin:2px 0 4px}
+.board+.warn{margin-top:14px}
 .steps{list-style:none;margin:0;padding:0}
 .steps li{display:flex;justify-content:space-between;gap:12px;padding:9px 0;border-bottom:1px solid var(--line);font-size:17px}
 .steps li span:first-child{color:var(--ink)}
-.steps li span:last-child{font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
+.steps li span:last-child{flex-shrink:0;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
 .steps li.sum{border-bottom:0;border-top:2px solid var(--ink);font-weight:700}
 
 .locs{list-style:none;margin:14px 0 0;padding:0;display:grid;gap:10px}
@@ -107,8 +108,10 @@ input:focus{border-color:var(--sign2)}
 .days .d{color:var(--mute);font-weight:600;min-width:4.2em}
 .days .a{font:700 22px "Barlow Condensed",sans-serif;font-variant-numeric:tabular-nums;white-space:nowrap}
 @media (max-width:360px){.days .a{font-size:19px}}
-.days ul{list-style:none;margin:0 0 10px;padding:0 0 0 4.2em}
+.days ul{list-style:none;margin:0 0 10px;padding:0 0 0 14px}
 .days ul li{display:flex;justify-content:space-between;gap:10px;padding:4px 0;font-size:16px}
+.days ul li span:first-child{min-width:0;overflow-wrap:anywhere}
+.days ul li span:last-child{flex-shrink:0;white-space:nowrap;font-variant-numeric:tabular-nums}
 
 /* reports */
 body.no-month .month{display:none}
@@ -125,6 +128,10 @@ table.t{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
 table.t th,table.t td{padding:9px 4px;border-bottom:1px solid var(--line);text-align:right}
 table.t th:first-child,table.t td:first-child{text-align:left}
 table.t th{font-size:14px;color:var(--mute);font-weight:600}
+table.t tr.dt td{font-weight:700;border-bottom:0;padding-bottom:2px}
+table.t tr.sub td{border-bottom:0;padding:3px 4px 3px 4px;font-size:16px}
+table.t tr.sub td:first-child{padding-left:14px;color:var(--mute)}
+table.t tr.sub:has(+tr.dt) td,table.t tr.sub:last-child td{border-bottom:1px solid var(--line);padding-bottom:9px}
 table.t tfoot td{font-weight:700;border-top:2px solid var(--ink)}
 .acts2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .kind{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px}
