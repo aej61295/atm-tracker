@@ -2,7 +2,7 @@
 // Every change is saved on this phone first, so it works with no signal. When syncing is set up and the family
 // account is signed in, changes are copied to Supabase and to the other phone. Money is kept in whole cents.
 "use strict";
-const APP_VERSION = "27";
+const APP_VERSION = "28";
 const KEY = "atm-tracker-v2", OLD_KEY = "atm-tracker-v1";
 const $ = s => document.querySelector(s);
 const main = $("#main");
@@ -510,14 +510,13 @@ function firstNote(k, loc) {
 function atmHome() {
   const L = locs();
   let T = { start: 0, add: 0, comm: 0, sur: 0 }, missing = 0;
-  const miss = [];
   const cur = ym === curYm(), N = cur ? L.map(l => nowOf(l.id)).filter(Boolean) : [], oldest = N.length ? Math.min(...N.map(n => n.asOf)) : 0;
   const items = L.map(l => {
     const s = sums(ym, l.id);
     if (s.start === null) missing++;
     T.start += s.start || 0; T.add += s.add; T.comm += s.comm || 0; T.sur += s.sur || 0;
     const c = cashCounts(l.id).filter(x => x.ym === ym).pop(), n = cur ? nowOf(l.id) : null;
-    const x = cur ? ledger(l.id, ym) : null; if (x) x.miss.forEach(m => miss.push({ l, m }));
+    const x = cur ? ledger(l.id, ym) : null;
     const chk = (x && x.miss.length ? `<span class="st none">Load not listed yet</span>` : "") + (closeLoads(l.id, ym).length ? `<span class="st part">Two loads close together</span>` : "");
     const first = s.start === null ? `<span class="miss">1st balance not in yet</span>` : `<span>1st: ${money(s.start)}</span>`;
     if (n) return `<li><a class="loc" href="#atm/${esc(l.id)}">
@@ -529,7 +528,7 @@ function atmHome() {
       <span class="s">${first}${chk}${c && !c.first ? `<span class="st ${offCls(c)}">${offLabel(c)}</span>` : ""}</span></a></li>`;
   }).join("");
   const W = withdrawals(ym);
-  main.innerHTML = `${banner()}${newsHtml()}${miss.length ? `<div class="warn"><b>${miss.length === 1 ? "A load is" : miss.length + " loads are"} missing from TransAct's list</b><ul class="late">${miss.map(({ l, m }) => `<li><a href="#atm/${esc(l.id)}">${esc(l.name)}</a> ${missTxt(m)}</li>`).join("")}</ul></div>` : ""}<span class="tag atm">ATM machines</span>
+  main.innerHTML = `${banner()}${newsHtml()}<span class="tag atm">ATM machines</span>
     <div class="board" aria-label="All locations, ${monthName(ym)}">
       ${N.length ? `<div class="wide"><div class="k">Cash in ${N.length === L.length ? `all ${L.length}` : `${N.length} of ${L.length}`} ATMs now</div><div class="v big">${money(N.reduce((a, n) => a + n.cents, 0))}</div><div class="k">TransAct, ${asOfTxt(oldest)}</div></div>` : ""}
       <div class="wide"><div class="k">Balance on the 1st, all locations${missing ? ` (${L.length - missing} of ${L.length} in)` : ""}</div><div class="v">${missing === L.length ? "—" : money(T.start)}</div>${firstNote(ym)}</div>
@@ -1324,6 +1323,14 @@ function reportData() {
   }
   return { L, names, loads, wds, firsts, days, per, add, comm };
 }
+// Loads that TransAct's cash shows but its list doesn't have yet, told quietly under the report's days
+function notListed(R) {
+  if (rep.by !== "all") return "";
+  const M = [];
+  for (let d = parseIso(rep.from.slice(0, 7) + "-01"); iso(d) <= rep.to; d = new Date(d.getFullYear(), d.getMonth() + 1, 1))
+    for (const l of R.L) for (const m of (ledger(l.id, iso(d).slice(0, 7)) || { miss: [] }).miss) { const t = iso(new Date(m.to)); if (t >= rep.from && t <= rep.to) M.push({ l, m }); }
+  return M.length ? `<p class="note">Not in the totals yet, because TransAct hasn't listed the load:</p>${M.map(({ l, m }) => `<p class="note"><b>${esc(l.name)}</b>, at least ${money(m.cents)}, between ${asOfTxt(m.from)} and ${asOfTxt(m.to)}</p>`).join("")}` : "";
+}
 // Bank withdrawals as a table of their own (report and monthly table), and as spreadsheet rows
 const wdTable = (W, day) => `<h3>Bank withdrawals, all stores</h3>
   ${W.length ? `<div class="xwrap"><table class="t"><thead><tr><th>Day</th><th>Taken from the bank</th></tr></thead><tbody>
@@ -1463,6 +1470,7 @@ function reportsPage() {
         : `<tr class="dt"><td>${niceDay(d, yr)}</td><td class="in">${money(x.add)}</td></tr>${x.list.map(e => `<tr class="sub"><td>${esc(R.names.get(e.loc))}${byTxt(e)}</td><td class="in">${money(e.cents)}</td></tr>`).join("")}`).join("")}
       </tbody><tfoot><tr><td>Total</td><td>${money(R.add)}</td></tr></tfoot></table></div>`
       : `<p class="note">No cash was added in these dates.</p>`}
+    ${notListed(R)}
     ${one ? "" : wdTable(R.wds, e => niceDay(e.date, yr))}
     ${one ? "" : `<h3>Cash added by location</h3>
     <div class="xwrap"><table class="t"><thead><tr><th>Location</th><th>Cash added</th>${R.comm ? "<th>Commission</th>" : ""}</tr></thead><tbody>
