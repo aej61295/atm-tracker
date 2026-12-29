@@ -2,7 +2,7 @@
 // Every change is saved on this phone first, so it works with no signal. When syncing is set up and the family
 // account is signed in, changes are copied to Supabase and to the other phone. Money is kept in whole cents.
 "use strict";
-const APP_VERSION = "28";
+const APP_VERSION = "29";
 const KEY = "atm-tracker-v2", OLD_KEY = "atm-tracker-v1";
 const $ = s => document.querySelector(s);
 const main = $("#main");
@@ -222,7 +222,7 @@ function sums(k, loc) {
 }
 
 // ---------- cash in the ATM now (from TransAct) ----------
-const LOW = 200000;   // $2,000: time to refill
+const LOW = 300000;   // $3,000: time to refill, the same level the text alerts use
 const nowOf = loc => { const it = db.items["n|" + loc]; return it && it.k === "now" && !it.del ? it : null; };
 const asOfTxt = t => new Date(t).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 const isOld = n => Date.now() - n.asOf > 36 * 36e5;
