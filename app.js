@@ -2,7 +2,7 @@
 // Every change is saved on this phone first, so it works with no signal. When syncing is set up and the family
 // account is signed in, changes are copied to Supabase and to the other phone. Money is kept in whole cents.
 "use strict";
-const APP_VERSION = "30";
+const APP_VERSION = "31";
 const KEY = "atm-tracker-v2", OLD_KEY = "atm-tracker-v1";
 const $ = s => document.querySelector(s);
 const main = $("#main");
@@ -23,6 +23,7 @@ const MONTHS = ["January", "February", "March", "April", "May", "June", "July", 
 // ---------- data: a flat list of items, each with its own "last changed" time so two phones merge cleanly ----------
 // loc   {name, ord}                         ATM location
 // start {ym, loc, cents}                    balance on the 1st (id "s|YYYY-MM|loc")
+//       loc "bank" / "hand": the month's cash in the bank and cash on hand, which belong to no store (see cashBox)
 // atm   {ym, loc, type:in|out, cents, day}  cash added to one ATM (in) / cash taken from the bank for all stores (out, see withdrawals)
 // prop  {name, rent, ord}                   rental property
 // pay   {ym, prop, cents, day}              rent payment
@@ -177,6 +178,13 @@ const nextOrd = list => list.reduce((m, x) => Math.max(m, x.ord || 0), 0) + 1;
 function commOf(ym, loc) { const it = db.items["c|" + ym + "|" + loc]; return it && !it.del && it.cents !== null ? it.cents : null; }
 function commChk(ym, loc) { const it = db.items["c|" + ym + "|" + loc]; return it && !it.del && it.chk ? it.chk : ""; }
 function startOf(ym, loc) { const it = db.items["s|" + ym + "|" + loc]; return it && !it.del && it.cents !== null ? it.cents : null; }
+// Cash in the bank and cash on hand on the 1st, next to what the ATMs held. total: null until one of the two is typed
+const BOX = [["bank", "Cash in bank"], ["hand", "Cash on hand"]];
+function cashBox(k) {
+  const V = BOX.map(([id, name]) => ({ id, name, cents: startOf(k, id) })), S = locs().map(l => startOf(k, l.id)).filter(v => v !== null);
+  const atms = S.reduce((a, v) => a + v, 0), any = V.some(v => v.cents !== null);
+  return { V, atms, any, all: any && S.length === locs().length && V.every(v => v.cents !== null), total: any ? atms + V.reduce((a, v) => a + (v.cents || 0), 0) : null };
+}
 const byDay = (a, b) => a.day - b.day || (a.at || 0) - (b.at || 0);
 const atmEntries = (ym, loc) => live("atm").filter(e => e.type === "in" && e.ym === ym && e.loc === loc).sort(byDay);
 // Money taken out of the bank is shared: one withdrawal fills several ATMs. It never belongs to a store, even one typed on a
@@ -527,11 +535,13 @@ function atmHome() {
       <span class="n"><span>${esc(l.name)}</span><span class="in">${s.add ? "+" + money(s.add) : ""}</span></span>
       <span class="s">${first}${chk}${c && !c.first ? `<span class="st ${offCls(c)}">${offLabel(c)}</span>` : ""}</span></a></li>`;
   }).join("");
-  const W = withdrawals(ym);
+  const W = withdrawals(ym), X = cashBox(ym), first = MONTHS[ym.slice(5) - 1] + " 1st";
   main.innerHTML = `${banner()}${newsHtml()}<span class="tag atm">ATM machines</span>
     <div class="board" aria-label="All locations, ${monthName(ym)}">
       ${N.length ? `<div class="wide"><div class="k">Cash in ${N.length === L.length ? `all ${L.length}` : `${N.length} of ${L.length}`} ATMs now</div><div class="v big">${money(N.reduce((a, n) => a + n.cents, 0))}</div><div class="k">TransAct, ${asOfTxt(oldest)}</div></div>` : ""}
       <div class="wide"><div class="k">Balance on the 1st, all locations${missing ? ` (${L.length - missing} of ${L.length} in)` : ""}</div><div class="v">${missing === L.length ? "—" : money(T.start)}</div>${firstNote(ym)}</div>
+      ${X.any ? `${X.V.map(v => `<div><div class="k">${v.name} on the 1st</div><div class="v">${v.cents === null ? "—" : money(v.cents)}</div></div>`).join("")}
+      <div class="wide"><div class="k">ATMs + bank + on hand, on the 1st${X.all ? "" : " (not all in yet)"}</div><div class="v y">${money(X.total)}</div></div>` : ""}
       <div><div class="k">Cash added this month</div><div class="v y">${money(T.add)}</div></div>
       <div><div class="k">Taken from the bank</div><div class="v">${money(total(W))}</div></div>
       ${T.comm ? `<div><div class="k">Store commission this month</div><div class="v">${money(T.comm)}</div></div>` : ""}
@@ -539,6 +549,12 @@ function atmHome() {
       ${T.sur && T.comm ? `<div class="wide"><div class="k">Left after store commission</div><div class="v">${money(T.sur - T.comm)}</div></div>` : ""}
     </div>
     <p class="note">${missing ? `${missing} of ${L.length} locations don't have the 1st-of-month balance yet. TransAct sends it early on the 1st.` : `Every 1st-of-month balance is in.`} Tap a location to see its numbers or add cash.</p>
+    <h3>Cash in bank and on hand, ${first}</h3>
+    <p class="note">Type what you had on the 1st. It is added to the ATM balances above. You can change it any time.</p>
+    <form id="fbox">
+      <div class="two">${X.V.map(v => `<div><label for="box-${v.id}">${v.name}</label><div class="money"><input id="box-${v.id}" inputmode="decimal" autocomplete="off" placeholder="0.00" value="${v.cents === null ? "" : (v.cents / 100).toFixed(2)}"></div></div>`).join("")}</div>
+      <button class="btn ghost" type="submit">Save cash in bank and on hand</button>
+    </form>
     <h3>Bank withdrawals, all stores</h3>
     <p class="note">Cash taken out of the bank to fill the ATMs. It is for all the stores together, so it isn't part of any one store.</p>
     ${W.length ? `<ul class="entries bank">${W.map(e => wdRow(e)).join("")}</ul>` : ""}
@@ -550,6 +566,15 @@ function atmHome() {
     <p class="note">TransAct changes with every withdrawal. This page shows the cash at the time written at the top. TransAct's total can also be higher, because it still counts ATMs that are closed.</p>` : ""}
     <button class="btn ghost" id="addloc" type="button">+ Add another location</button>`;
   if ($("#newsok")) $("#newsok").onclick = () => { News.clear(); render(); };
+  $("#fbox").onsubmit = ev => {
+    ev.preventDefault();
+    const k = ym, N = X.V.map(v => { const el = $("#box-" + v.id), t = el.value.trim(); return { v, el, t, c: t === "" ? null : toCents(t) }; });
+    const bad = N.find(n => n.t !== "" && n.c === null);
+    if (bad) { toast(AMT_HINT); focusField(bad.el); return; }
+    const ch = N.filter(n => n.c !== n.v.cents);   // only what changed, so the other phone's newer number isn't written over
+    ch.forEach(n => put("s|" + k + "|" + n.v.id, { k: "start", ym: k, loc: n.v.id, cents: n.c }));
+    document.activeElement.blur(); render(); done(ch.length ? "Saved for " + first : "Nothing changed");
+  };
   $("#addloc").onclick = () => {
     const id = "L" + uid();
     put(id, { k: "loc", name: "Location " + (L.length + 1), ord: nextOrd(L) });
@@ -767,7 +792,7 @@ function bindDeletes() {
 // ---------- rent ----------
 // Each line on her monthly sheet is its own item: a name, what it's for, and the amount due every month.
 // Paid Y/N is worked out from the payments logged on it that month.
-const PTYPES = ["Rent", "Inventory payment", "Loan payment", "Property tax", "Insurance", "Employee tax"];
+const PTYPES = ["Rent", "Inventory payment", "Loan payment", "Property tax", "Insurance", "Employee tax", "Accounting fee", "Internet"];
 // Types and bank accounts match whatever the capitals or spaces: "rent " is Rent, "wells fargo" is the account she has
 const canonType = t => { const s = String(t || "").trim(); return PTYPES.find(x => x.toLowerCase() === s.toLowerCase()) || s; };
 const ptypeOf = e => canonType(e.ptype) || "Rent";
@@ -1333,6 +1358,10 @@ function notListed(R) {
   return M.length ? `<p class="note">Not in the totals yet, because TransAct hasn't listed the load:</p>${M.map(({ l, m }) => `<p class="note"><b>${esc(l.name)}</b>, at least ${money(m.cents)}, between ${asOfTxt(m.from)} and ${asOfTxt(m.to)}</p>`).join("")}` : "";
 }
 // Bank withdrawals as a table of their own (report and monthly table), and as spreadsheet rows
+const boxLines = k => { const X = cashBox(k); return X.any ? [["ATM balances", X.atms], ...X.V.map(v => [v.name, v.cents])] : []; };
+const boxTable = k => { const B = boxLines(k); return B.length ? `<h3>Cash on ${MONTHS[k.slice(5) - 1]} 1st, ${k.slice(0, 4)}</h3>
+    <table class="t"><thead><tr><th>Where</th><th>Amount</th></tr></thead><tbody>${B.map(([n, c]) => `<tr><td>${n}</td><td>${c === null ? "not entered" : money(c)}</td></tr>`).join("")}</tbody><tfoot><tr><td>Total</td><td>${money(cashBox(k).total)}</td></tr></tfoot></table>` : ""; };
+const boxRows = k => { const B = boxLines(k); return B.length ? [[], [`Cash on ${MONTHS[k.slice(5) - 1]} 1st, ${k.slice(0, 4)}`], ...B.map(([n, c]) => [n, c === null ? "" : plain(c)]), ["Total", plain(cashBox(k).total)]] : []; };
 const wdTable = (W, day) => `<h3>Bank withdrawals, all stores</h3>
   ${W.length ? `<div class="xwrap"><table class="t"><thead><tr><th>Day</th><th>Taken from the bank</th></tr></thead><tbody>
     ${W.map(e => `<tr><td>${day(e)}${byTxt(e)}</td><td>${money(e.cents)}</td></tr>`).join("")}
@@ -1442,13 +1471,14 @@ function reportsPage() {
         ${Array.from({ length: n }, (_, i) => i + 1).map(d => `<tr><th class="day">${d}</th>${L.map(l => `<td>${cell.has(l.id + "|" + d) ? `<span class="in">${amt(cell.get(l.id + "|" + d))}</span>` : ""}</td>`).join("")}</tr>`).join("")}
         <tr class="tot"><th>Total added</th>${T.map(t => `<td class="in">${t ? amt(t) : ""}</td>`).join("")}</tr>
         ${L.some(l => commOf(k, l.id) !== null) ? `<tr class="comm"><th>Commission paid<br><small>Chk # &amp; amt</small></th>${L.map(l => `<td>${comm(l)}</td>`).join("")}</tr>` : ""}
-      </tbody></table></div>${W ? wdTable(W, e => dayName(k, e.day)) : ""}`;
+      </tbody></table></div>${rep.loc === "all" ? boxTable(k) : ""}${W ? wdTable(W, e => dayName(k, e.day)) : ""}`;
     file = `atm-table-${k}.csv`;
     makeCsv = () => {
       const rows = [["Month: " + mon], ["Locations", ...L.map(l => l.name)], ["Beginning balance", ...L.map(l => { const v = startOf(k, l.id); return v === null ? "" : plain(v); })], ["Cash added"]];
       for (let d = 1; d <= n; d++) rows.push([String(d), ...L.map(l => cell.has(l.id + "|" + d) ? plain(cell.get(l.id + "|" + d)) : "")]);
       rows.push(["Total added", ...T.map(plain)]);
       rows.push(["Commission check #", ...L.map(l => chkCell(commChk(k, l.id)))], ["Commission amount", ...L.map(l => { const v = commOf(k, l.id); return v === null ? "" : plain(v); })]);
+      if (rep.loc === "all") rows.push(...boxRows(k));
       if (W) rows.push(...wdRows(W));
       return csv(rows);
     };
@@ -1472,7 +1502,7 @@ function reportsPage() {
       </tbody><tfoot><tr><td>Total</td><td>${money(R.add)}</td></tr></tfoot></table></div>`
       : `<p class="note">No cash was added in these dates.</p>`}
     ${notListed(R)}
-    ${one ? "" : wdTable(R.wds, e => niceDay(e.date, yr))}
+    ${one ? "" : R.firsts.map(f => boxTable(f.k)).join("") + wdTable(R.wds, e => niceDay(e.date, yr))}
     ${one ? "" : `<h3>Cash added by location</h3>
     <div class="xwrap"><table class="t"><thead><tr><th>Location</th><th>Cash added</th>${R.comm ? "<th>Commission</th>" : ""}</tr></thead><tbody>
       ${R.L.map(l => { const x = R.per.get(l.id); return `<tr><td>${esc(l.name)}</td><td>${x.add ? money(x.add) : "—"}</td>${R.comm ? `<td>${x.comm ? money(x.comm) : "—"}</td>` : ""}</tr>`; }).join("")}
@@ -1486,7 +1516,7 @@ function reportsPage() {
       if (R.firsts.length) rows.push(["Store commission" + all, "", plain(R.comm)]);
       rows.push([], ["Date", "Location", "Type", "Amount", "Done by"]);
       for (const e of R.loads) rows.push([mdy(e.ym, e.day), R.names.get(e.loc), "Cash added", plain(e.cents), e.by || ""]);
-      if (!one) { rows.push([], ["Location", "Cash added", "Store commission"]); for (const l of R.L) { const x = R.per.get(l.id); rows.push([l.name, plain(x.add), plain(x.comm)]); } rows.push(...wdRows(R.wds)); }
+      if (!one) { rows.push([], ["Location", "Cash added", "Store commission"]); for (const l of R.L) { const x = R.per.get(l.id); rows.push([l.name, plain(x.add), plain(x.comm)]); } for (const f of R.firsts) rows.push(...boxRows(f.k)); rows.push(...wdRows(R.wds)); }
       return csv(rows);
     };
   } else if (rentTable) {
@@ -1626,7 +1656,7 @@ function monthCsv(k) {
   }
   rows.push(["ALL LOCATIONS", ...T.map(plain), "", ...N.map(plain)], [], ["Date", "Location", "Type", "Amount", "Done by"]);
   for (const l of locs()) for (const e of atmEntries(k, l.id)) rows.push([mdy(k, e.day), l.name, "Cash added", plain(e.cents), e.by || ""]);
-  rows.push(...wdRows(withdrawals(k)));
+  rows.push(...boxRows(k), ...wdRows(withdrawals(k)));
   const cnt = locs().flatMap(l => cashCounts(l.id).filter(c => c.ym === k).map(c => [mdy(k, c.day), l.name, plain(c.cents), c.want === null ? "" : plain(c.want), c.off === null ? "" : plain(c.off), c.disp == null ? "" : plain(c.disp), c.by || ""]));
   if (cnt.length) rows.push([], ["Date", "Location", "Cash counted", "Should be", "Over / short", "Taken out by customers", "Done by"], ...cnt);
   return csv(rows);
@@ -1649,6 +1679,7 @@ function allCsv() {
   const rows = [["Month", "Date", "Name", "Type", "Amount", "Done by", "Check #"]];
   const L = new Map(locs().map(l => [l.id, l.name])), P = new Map(props().map(p => [p.id, p.name]));
   const all = [];
+  for (const it of live("start")) { const b = BOX.find(x => x[0] === it.loc); if (b && it.cents !== null) all.push([it.ym, 1, 0, "All stores", b[1] + " on 1st", it.cents]); }
   for (const it of live("start")) if (L.has(it.loc) && it.cents !== null) all.push([it.ym, 1, 0, L.get(it.loc), "ATM balance on 1st", it.cents]);
   for (const it of live("comm")) if (L.has(it.loc) && it.cents !== null) all.push([it.ym, 1, 1, L.get(it.loc), "ATM store commission", it.cents, "", it.chk || ""]);
   for (const it of live("sur")) if (L.has(it.loc) && it.cents !== null) all.push([it.ym, 1, 2, L.get(it.loc), "ATM surcharge income", it.cents]);
