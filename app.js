@@ -2,7 +2,7 @@
 // Every change is saved on this phone first, so it works with no signal. When syncing is set up and the family
 // account is signed in, changes are copied to Supabase and to the other phone. Money is kept in whole cents.
 "use strict";
-const APP_VERSION = "32";
+const APP_VERSION = "33";
 const KEY = "atm-tracker-v2", OLD_KEY = "atm-tracker-v1";
 const $ = s => document.querySelector(s);
 const main = $("#main");
@@ -904,6 +904,12 @@ function propPage(id) {
       <div><div class="k">Deposited?</div><div class="v">${s.dep ? depLabel(s).replace(" deposited", "") .replace("Deposited", "Yes").replace("Not", "No") : "—"}</div></div>
     </div>
 
+    <h3>Amount due each month</h3>
+    ${s.due === null && !s.off ? `<p class="warn"><b>Due not set.</b> Type how much this is each month, then tap Save amount due.</p>` : ""}
+    <form id="fdue"><div class="money"><input id="rent" inputmode="decimal" autocomplete="off" placeholder="0.00" aria-label="Amount due each month" value="${s.due === null ? "" : (s.due / 100).toFixed(2)}"></div>
+      <p class="note">A new amount counts from ${mon} on. Earlier months keep their old amount.</p>
+      <button class="btn ghost" type="submit">Save amount due</button></form>
+
     <h3>Record a payment for ${ym === curYm() ? mon : esc(monthName(ym)) + " — not this month"}</h3>
     <form id="fpay">
       <p class="lbl">Payment type</p>
@@ -948,8 +954,6 @@ function propPage(id) {
     <h3>Item details</h3>
     <form id="fitem">
       <label for="name">Name</label><input id="name" value="${esc(p.name)}" autocomplete="off">
-      <label for="rent">Amount due each month</label><div class="money"><input id="rent" inputmode="decimal" autocomplete="off" placeholder="0.00" value="${s.due === null ? "" : (s.due / 100).toFixed(2)}"></div>
-      <p class="note">A new amount counts from ${mon} on. Earlier months keep their old amount.</p>
       <label for="itype">What it's for</label><input id="itype" list="itypes" autocomplete="off" value="${esc(itemType(p))}">
       <datalist id="itypes">${PTYPES.map(t => `<option value="${t}">`).join("")}</datalist>
       <div class="two">
@@ -1027,24 +1031,39 @@ function propPage(id) {
     put(eid, { k: "exp", ym, prop: id, cents: c, day, desc, by: doneBy, at: Date.now() }); justSaved("exp");
     document.activeElement.blur(); render(); toast("Expense " + money(c) + " saved on " + dayName(ym, day), () => remove(eid));
   };
-  $("#fitem").onsubmit = ev => {
-    ev.preventDefault();
-    const n = $("#name").value.trim(), v = $("#rent").value.trim(), c = v === "" ? null : toCents(v), t = canonType($("#itype").value) || "Rent";
-    if (v !== "" && c === null) { toast(AMT_HINT); focusField($("#rent")); return; }
-    if (!nameOk(props(), id, n)) { focusField($("#name")); return; }
-    const dd = $("#dueday").value.trim(), dueDay = dd === "" ? null : Number(dd), le = $("#lease");
-    if ($("#dueday").validity.badInput || (dueDay !== null && !(Number.isInteger(dueDay) && dueDay >= 1 && dueDay <= 31))) { toast("The due day is a day from 1 to 31"); focusField($("#dueday")); return; }
-    if (le.validity.badInput || (le.value && !/^20\d\d-/.test(le.value))) { toast("Check the date the lease ends"); focusField(le); return; }
-    payFor = null;
-    const upd = { name: n, ptype: t };
-    if (dueDay !== (p.dueDay || null)) upd.dueDay = dueDay;
-    if ((le.value || null) !== (p.leaseEnd || null)) upd.leaseEnd = le.value || null;
+  // What the amount-due box changes on the item; null when it isn't an amount
+  const dueChange = () => {
+    const v = $("#rent").value.trim(), c = v === "" ? null : toCents(v), upd = {};
+    if (v !== "" && c === null) { toast(AMT_HINT); focusField($("#rent")); return null; }
     if (c !== dueOf(p, ym)) {
       upd.amts = Object.assign({}, p.amts || {}, { [ym]: c });
       // an amount set in a month the item isn't tracked in starts tracking it there
       if (p.from && ym < p.from) upd.from = ym;
       if (p.end && ym >= p.end) upd.end = null;
     }
+    return upd;
+  };
+  $("#fdue").onsubmit = ev => {
+    ev.preventDefault();
+    const upd = dueChange(); if (!upd) return;
+    if (!upd.amts) { done("Nothing changed"); return; }
+    const before = Object.assign({}, db.items[id]), c = upd.amts[ym];
+    payPage = null;   // the payment box below fills in the new amount owed
+    put(id, Object.assign({}, base, upd)); document.activeElement.blur(); render();
+    toast(c === null ? "Amount due cleared" : "Due each month: " + money(c), () => put(id, before));
+  };
+  $("#fitem").onsubmit = ev => {
+    ev.preventDefault();
+    const n = $("#name").value.trim(), t = canonType($("#itype").value) || "Rent", due = dueChange();   // an amount typed above is saved too
+    if (!due) return;
+    if (!nameOk(props(), id, n)) { focusField($("#name")); return; }
+    const dd = $("#dueday").value.trim(), dueDay = dd === "" ? null : Number(dd), le = $("#lease");
+    if ($("#dueday").validity.badInput || (dueDay !== null && !(Number.isInteger(dueDay) && dueDay >= 1 && dueDay <= 31))) { toast("The due day is a day from 1 to 31"); focusField($("#dueday")); return; }
+    if (le.validity.badInput || (le.value && !/^20\d\d-/.test(le.value))) { toast("Check the date the lease ends"); focusField(le); return; }
+    payFor = null;
+    const upd = Object.assign({ name: n, ptype: t }, due);
+    if (dueDay !== (p.dueDay || null)) upd.dueDay = dueDay;
+    if ((le.value || null) !== (p.leaseEnd || null)) upd.leaseEnd = le.value || null;
     put(id, Object.assign({}, base, upd)); document.activeElement.blur(); render(); done("Saved");
   };
   if ($("#track")) $("#track").onclick = () => {
