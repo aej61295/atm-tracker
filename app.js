@@ -2,7 +2,7 @@
 // Every change is saved on this phone first, so it works with no signal. When syncing is set up and the family
 // account is signed in, changes are copied to Supabase and to the other phone. Money is kept in whole cents.
 "use strict";
-const APP_VERSION = "31";
+const APP_VERSION = "32";
 const KEY = "atm-tracker-v2", OLD_KEY = "atm-tracker-v1";
 const $ = s => document.querySelector(s);
 const main = $("#main");
@@ -724,6 +724,14 @@ function locPage(id) {
     const eid = uid();
     // the same amount within 3 days, or nearly the same within a day: TransAct can be a little off from what was typed
     const twin = atmEntries(ym, id).find(e => Math.abs(e.day - day) <= (e.cents === c ? 3 : 1) && Math.abs(e.cents - c) <= (e.cents === c ? 0 : Math.max(e.cents, c) * 0.05));
+    // TransAct's load is its new total less what it thought was inside, so it can be a little short: the typed amount wins
+    if (twin && twin.cents !== c && twin.id.startsWith("tr-") && confirm(`TransAct has ${money(twin.cents)} on ${dayName(ym, twin.day)} for ${l.name}.\n\nIs this the same load? OK changes it to your ${money(c)}.`)) {
+      const { id: _, ...was } = twin;
+      put(twin.id, Object.assign({}, was, { cents: c, by: doneBy })); justSaved("entry");
+      document.activeElement.blur(); render();
+      toast("Changed to " + money(c), () => put(twin.id, was));
+      return;
+    }
     if (twin && !confirm(`${money(twin.cents)} on ${dayName(ym, twin.day)} is already in for ${l.name}. TransAct adds loads by itself.\n\nAdd ${money(c)} as a second load?`)) return;
     put(eid, { k: "atm", ym, loc: id, type: "in", cents: c, day, by: doneBy, at: Date.now(), dev: Sync.dev }); justSaved("entry");
     document.activeElement.blur(); render();
